@@ -56,9 +56,15 @@ try:
 except ImportError:  # pragma: no cover
     sys.exit('Falta o numpy. Rode com o Python da skill: uv run --directory "<SKILL>" python helpers/plano_sfx.py ...')
 
-SKILL = Path(__file__).resolve().parent.parent
-WOVEN = SKILL / "assets" / "sfx" / "woven"
-KIT = Path(os.environ.get("SC_KIT_SFX") or SKILL / "assets" / "sfx")
+_HERE = Path(__file__).resolve().parent
+_DEFAULT_SFX = _HERE / "assets" / "sfx"
+if not _DEFAULT_SFX.exists():
+    _M8_SFX = Path(os.environ.get("M8_STUDIO_DATA", "/data/m8studio")) / "library" / "sfx-trilhas"
+    if _M8_SFX.exists():
+        _DEFAULT_SFX = _M8_SFX
+SKILL = _HERE
+WOVEN = _DEFAULT_SFX / "woven"
+KIT = Path(os.environ.get("SC_KIT_SFX") or _DEFAULT_SFX)
 BIB = Path(os.environ.get("SC_BIBLIOTECA_SFX") or os.environ.get("EDITOR_VIDEO_EFEITOS")
            or Path.home() / ".editor-video" / "efeitos").expanduser()
 
@@ -130,9 +136,12 @@ for _tipo, _d in TIPOS.items():
         APELIDO.setdefault(norm(_a), _tipo)
 
 
+class SfxError(RuntimeError):
+    """Erro operacional ao planejar ou resolver efeitos sonoros."""
+
+
 def erro(msg: str, code: int = 2):
-    print("ERRO: " + msg, file=sys.stderr)
-    sys.exit(code)
+    raise SfxError(msg)
 
 
 def precisa_ffmpeg():
@@ -836,4 +845,8 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SfxError as _exc:
+        print(f"ERRO: {_exc}", file=sys.stderr)
+        raise SystemExit(2)

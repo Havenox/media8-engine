@@ -9,7 +9,18 @@ from html import escape
 from pathlib import Path
 from typing import Any
 
+from media8_engine.camera_captions import (
+    build_camera_events,
+    build_sfx_plan,
+    face_box_px,
+    group_captions,
+    load_face_segments,
+    load_project_words,
+    split_lock_windows,
+)
 from media8_engine.config import Settings
+from media8_engine.scene_templates import render_end_card_html, render_scene_html
+from media8_engine.wave_cutter import load_cut_points
 
 DEFAULTS_PADRAO_OURO_V2: dict[str, Any] = {
     "id": "padrao-ouro-v2",
@@ -30,6 +41,8 @@ DEFAULTS_PADRAO_OURO_V2: dict[str, Any] = {
         "caption_font_px": 66,
         "caption_single_line": True,
         "caption_max_chars": 22,
+        "caption_max_words": 3,
+        "caption_style": "discreta",
         "caption_y_default": 1280,
         "no_zoom_out": True,
         "zoom_in_duration_s": 0.58,
@@ -81,15 +94,21 @@ def resolve_brand_kit(settings: Settings, proj_dir: Path, brand_kit_id: str | No
 
 def validate_spec(spec: dict[str, Any], rules: dict[str, Any]) -> list[str]:
     errors: list[str] = []
+    lock_wins = split_lock_windows(spec)
     last_zoom_t = -999.0
     for z in spec.get("zooms", []):
         if z.get("volta"):
-            errors.append(f"Zoom em {z.get('t')}s usa volta=true (Regra: zero zoom out).")
-        if float(z.get("duracao", rules["zoom_in_duration_s"])) < 0.45:
-            errors.append(f"Zoom em {z.get('t')}s tem duração < 0,45s (Regra: suave >= 450-580ms).")
-        t = float(z.get("t", 0.0))
+            errors.append(f"Zoom em {z.get('t', z.get('em'))}s usa volta=true (Regra: zero zoom out).")
+        dur_z = float(z.get("duration", z.get("duracao", rules["zoom_in_duration_s"])))
+        if dur_z < 0.45:
+            errors.append(f"Zoom em {z.get('t', z.get('em'))}s tem duração < 0,45s (Regra: suave >= 450-580ms).")
+        t = float(z.get("t", z.get("em", 0.0)))
         if t - last_zoom_t < float(rules["zoom_min_gap_s"]):
             errors.append(f"Zoom em {t:.2f}s a menos de {rules['zoom_min_gap_s']}s do zoom anterior ({last_zoom_t:.2f}s).")
+        for a, b, sid in lock_wins:
+            if a - 0.05 <= t < b - 0.05:
+                errors.append(f"Zoom em {t:.2f}s proibido durante janela de split/câmera travada da cena {sid} ({a:.2f}..{b:.2f}s).")
+                break
         last_zoom_t = t
 
     for sc in spec.get("scenes", []):
@@ -97,110 +116,92 @@ def validate_spec(spec: dict[str, Any], rules: dict[str, Any]) -> list[str]:
         dur = float(sc.get("end", 0.0)) - float(sc.get("start", 0.0))
         if dur <= 0:
             errors.append(f"Cena {sc.get('id')} possui duração <= 0.")
-        if stype == "split_3_layer" and not sc.get("allow_short_split") and dur < float(rules["split_min_s"]):
-            errors.append(f"Cena split {sc.get('id')} tem {dur:.2f}s (< {rules['split_min_s']}s; Regra: splits entre 5-12s).")
-        if stype == "topic_card" and float(sc.get("full_screen_s", dur)) > float(rules["max_narrator_absence_s"]):
+        if stype == "split_3_layer" and not sc.get("allow_short_split"):
+            eff_split = float(sc.get("split_duration_s", dur))
+            if dur < float(rules["split_min_s"]) or eff_split < float(rules["split_min_s"]):
+                errors.append(
+                    f"Cena split {sc.get('id')} tem {min(dur, eff_split):.2f}s (< {rules['split_min_s']}s; Regra: splits entre 5-12s)."
+                )
+        if (stype == "topic_card" or (stype == "cinema_25d" and not sc.get("cutout_src"))) and float(
+            sc.get("full_screen_s", dur)
+        ) > float(rules["max_narrator_absence_s"]):
             errors.append(
                 f"Cena {sc.get('id')} esconde narrador por {sc.get('full_screen_s', dur):.2f}s (> {rules['max_narrator_absence_s']}s)."
             )
+
+    hold_end = float(spec.get("hold_end_s") or 0.0)
+    if hold_end < 0.0 or hold_end > 6.0:
+        errors.append(f"hold_end_s ({hold_end:.2f}s) deve estar entre 0 e 6 segundos.")
     return errors
 
 
-def _sync_shared_fonts(settings: Settings, hf_dir: Path) -> None:
+def _sync_shared_assets(settings: Settings, hf_dir: Path) -> bool:
+    """Sincroniza fontes, ícones SVG e gsap.min.js para hf/assets/ (offline-first)."""
     dst_fonts = hf_dir / "assets" / "fontes"
-    if dst_fonts.is_dir() and any(dst_fonts.iterdir()):
-        return
     dst_fonts.mkdir(parents=True, exist_ok=True)
     if settings.library_dir.joinpath("fonts").is_dir():
         for f in (settings.library_dir / "fonts").rglob("*"):
             if f.is_file() and f.suffix.lower() in (".ttf", ".otf", ".woff2"):
-                shutil.copy2(f, dst_fonts / f.name)
+                dst = dst_fonts / f.name
+                if not dst.exists():
+                    shutil.copy2(f, dst)
+
+    src_icons = settings.library_dir / "icons"
+    if src_icons.is_dir():
+        dst_icons = hf_dir / "assets" / "icones"
+        dst_icons.mkdir(parents=True, exist_ok=True)
+        for f in src_icons.iterdir():
+            if f.is_file() and f.suffix.lower() == ".svg":
+                dst = dst_icons / f.name
+                if not dst.exists():
+                    shutil.copy2(f, dst)
+
+    local_gsap = settings.library_dir / "vendor" / "gsap.min.js"
+    dst_gsap = hf_dir / "assets" / "gsap.min.js"
+    if local_gsap.is_file() and not dst_gsap.exists():
+        shutil.copy2(local_gsap, dst_gsap)
+    return dst_gsap.is_file()
 
 
-def _render_scene_html(sc: dict[str, Any], kit: dict[str, Any]) -> str:
-    sid = sc["id"]
-    dur = round(float(sc["end"]) - float(sc["start"]), 3)
-    colors = kit["colors"]
-    stype = sc.get("type", "live_camera")
-    top_label = escape(sc.get("headline", ""))
-    broll_src = sc.get("broll_src", "")
-    cutout_src = sc.get("cutout_src", "")
-    sub_small = escape(sc.get("caption_top", ""))
-    sub_big = escape(sc.get("caption_main", ""))
-    broll_is_video = broll_src.lower().endswith((".mp4", ".webm", ".mov"))
-    media_tag = (
-        f'<video class="split-media" src="{escape(broll_src)}" muted playsinline data-start="0" data-duration="{dur:.2f}"></video>'
-        if broll_is_video
-        else (f'<img class="split-media" src="{escape(broll_src)}" alt="" />' if broll_src else "")
+def _probe_duration(path: Path) -> float:
+    if not path.is_file():
+        return 0.0
+    pr = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
+        capture_output=True,
+        text=True,
     )
-    fg_tag = (
-        f'<video class="fg-person" id="fg" src="{escape(cutout_src)}" muted playsinline data-start="0" data-duration="{dur:.2f}"></video>'
-        if cutout_src
-        else ""
+    try:
+        return float((pr.stdout or "0").strip() or 0.0)
+    except ValueError:
+        return 0.0
+
+
+def _extract_last_frame(cut_mp4: Path, hf_dir: Path) -> str | None:
+    if not cut_mp4.is_file():
+        return None
+    out = hf_dir / "assets" / "gerado" / "ultimo_quadro.png"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-sseof", "-0.08", "-i", str(cut_mp4), "-frames:v", "1", str(out)],
+        capture_output=True,
+        text=True,
     )
-    bw_div = '<div class="bw-grade" id="bw"></div>' if stype == "bw_quote" else ""
-
-    return f"""<template id="{sid}-template">
-  <style>
-    #root {{ width: 1080px; height: 1920px; position: relative; overflow: hidden; font-family: 'PoppinsBold', sans-serif; }}
-    .split-top {{ position: absolute; left: 0; top: 0; width: 1080px; height: 940px; overflow: hidden; z-index: 2; opacity: 0; pointer-events: none;
-      -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 46%, rgba(0,0,0,0.62) 70%, rgba(0,0,0,0.16) 88%, transparent 100%);
-      mask-image: linear-gradient(to bottom, #000 0%, #000 46%, rgba(0,0,0,0.62) 70%, rgba(0,0,0,0.16) 88%, transparent 100%); }}
-    .split-media {{ width: 1080px; height: 920px; object-fit: cover; object-position: center 45%; filter: brightness(0.88) contrast(1.05); }}
-    .depth-top {{ position: absolute; left: 145px; top: 240px; width: 790px; text-align: center; font-size: 72px; line-height: 0.98; text-transform: uppercase; color: {colors['accent']}; text-shadow: 0 10px 36px rgba(0,0,0,0.82); z-index: 3; opacity: 0; }}
-    .fg-person {{ position: absolute; left: 0; top: 0; width: 1080px; height: 1920px; object-fit: cover; z-index: 4; pointer-events: none; opacity: 0;
-      -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 48%, rgba(0,0,0,0.74) 58%, transparent 68%);
-      mask-image: linear-gradient(to bottom, #000 0%, #000 48%, rgba(0,0,0,0.74) 58%, transparent 68%); }}
-    .bw-grade {{ position: absolute; inset: 0; z-index: 1; opacity: 0; pointer-events: none; backdrop-filter: grayscale(1) contrast(1.18) brightness(0.90); -webkit-backdrop-filter: grayscale(1) contrast(1.18) brightness(0.90); }}
-    .live-grad {{ position: absolute; left: 0; right: 0; bottom: 0; height: 640px; background: linear-gradient(to top, {colors['scrim_rgba']} 0%, transparent 100%); opacity: 0; z-index: 1; pointer-events: none; }}
-    .live-stage {{ position: absolute; left: 90px; top: 1215px; width: 900px; text-align: center; z-index: 5; pointer-events: none; }}
-    .live-blk {{ opacity: 0; text-shadow: 0 8px 30px rgba(6,5,4,0.96); }}
-    .live-sm {{ display: block; font-size: 38px; color: {colors['accent']}; margin-bottom: 6px; }}
-    .live-lg {{ display: block; font-size: 64px; line-height: 1.14; color: {colors['caption_text']}; }}
-  </style>
-  <div id="root" data-composition-id="{sid}" data-width="1080" data-height="1920" data-duration="{dur:.3f}">
-    {bw_div}
-    <div class="split-top" id="spt">{media_tag}</div>
-    <div class="depth-top" id="dpt" data-layout-allow-occlusion>{top_label}</div>
-    {fg_tag}
-    <div class="live-grad" id="lg"></div>
-    <div class="live-stage" id="st"><div class="live-blk" id="blk"><span class="live-sm">{sub_small}</span><span class="live-lg">{sub_big}</span></div></div>
-  </div>
-  <script>
-    (function () {{
-      var dur = {dur:.3f};
-      var tl = gsap.timeline({{ paused: true }});
-      {"tl.fromTo('#spt', {opacity:0}, {opacity:1, duration:0.20}, 0);" if broll_src else ""}
-      {"tl.fromTo('#fg', {opacity:0}, {opacity:1, duration:0.14}, 0);" if cutout_src else ""}
-      {"tl.fromTo('#dpt', {opacity:0, y:16}, {opacity:1, y:0, duration:0.30, ease:'power3.out'}, 0.08);" if top_label else ""}
-      {"tl.fromTo('#bw', {opacity:0}, {opacity:1, duration:0.25}, 0).to('#bw', {opacity:0, duration:0.25}, dur-0.25);" if stype == "bw_quote" else ""}
-      {"tl.fromTo('#lg', {opacity:0}, {opacity:1, duration:0.20}, 0).fromTo('#blk', {opacity:0, y:14}, {opacity:1, y:0, duration:0.28}, 0.08).to(['#blk','#lg'], {opacity:0, duration:0.22}, dur-0.24);" if (sub_small or sub_big) else ""}
-      {"tl.to(['#spt','#fg','#dpt'], {opacity:0, duration:0.22}, Math.max(0.3, dur-0.24));" if (broll_src or cutout_src) else ""}
-      window.__timelines = window.__timelines || {{}};
-      window.__timelines['{sid}'] = tl;
-    }})();
-  </script>
-</template>
-"""
+    if proc.returncode == 0 and out.is_file():
+        return "assets/gerado/ultimo_quadro.png"
+    return None
 
 
-def _group_captions(words: list[dict[str, Any]], max_chars: int = 22) -> list[dict[str, Any]]:
-    cues: list[dict[str, Any]] = []
-    cur: list[dict[str, Any]] = []
-    for w in words:
-        txt = str(w.get("word") or w.get("texto") or "").strip()
-        if not txt:
-            continue
-        t0 = float(w.get("start") if "start" in w else w.get("t", 0.0))
-        t1 = float(w.get("end") if "end" in w else w.get("fim", t0 + 0.25))
-        cand = " ".join([*(x["t"] for x in cur), txt])
-        if cur and (len(cand) > max_chars or len(cur) >= 3 or (t0 - cur[-1]["fim"] > 0.45)):
-            cues.append({"texto": " ".join(x["t"] for x in cur), "de": cur[0]["t0"], "ate": cur[-1]["fim"]})
-            cur = []
-        cur.append({"t": txt, "t0": t0, "fim": max(t0 + 0.08, t1)})
-    if cur:
-        cues.append({"texto": " ".join(x["t"] for x in cur), "de": cur[0]["t0"], "ate": cur[-1]["fim"]})
-    return cues
+def _collect_asset_warnings(hf_dir: Path, spec: dict[str, Any], has_faces: bool) -> list[str]:
+    warnings: list[str] = []
+    if not has_faces and (spec.get("zooms") or spec.get("auto_camera")):
+        warnings.append("face_layout.json não encontrado; zooms calculados sobre o centro padrão.")
+    for sc in spec.get("scenes", []):
+        for key in ("broll_src", "cutout_src", "bg_src"):
+            rel = sc.get(key)
+            if rel and not str(rel).startswith(("http://", "https://")) and not (hf_dir / str(rel)).is_file():
+                warnings.append(f"Cena {sc.get('id')}: {key}='{rel}' não encontrado em hf/.")
+    return warnings
 
 
 def compile_project_scenes(
@@ -214,7 +215,7 @@ def compile_project_scenes(
     hf_dir = proj / "hf"
     cenas_dir = hf_dir / "compositions" / "cenas"
     cenas_dir.mkdir(parents=True, exist_ok=True)
-    _sync_shared_fonts(settings, hf_dir)
+    has_local_gsap = _sync_shared_assets(settings, hf_dir)
 
     recipe_dir = proj / "recipe"
     recipe_dir.mkdir(parents=True, exist_ok=True)
@@ -227,20 +228,19 @@ def compile_project_scenes(
         raise ValueError("Violações do Padrão Ouro v2:\n- " + "\n- ".join(errors))
 
     cut_mp4 = hf_dir / "assets" / "cut.mp4"
-    dur = float(spec.get("duration") or 0.0)
-    if dur <= 0 and cut_mp4.is_file():
-        pr = subprocess.run(
-            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(cut_mp4)],
-            capture_output=True,
-            text=True,
-        )
-        dur = float((pr.stdout or "0").strip() or 0.0)
-    if dur <= 0:
-        dur = 30.0
+    voice_dur = float(spec.get("duration") or 0.0)
+    if voice_dur <= 0:
+        voice_dur = _probe_duration(cut_mp4)
+    if voice_dur <= 0:
+        voice_dur = 30.0
+
+    hold_end_s = float(spec.get("hold_end_s") or 0.0)
+    end_card = spec.get("end_card") or {}
+    end_card_s = float(end_card.get("seconds", 1.8)) if end_card.get("enabled") else 0.0
+    total_dur = round(voice_dur + hold_end_s + end_card_s, 3)
 
     # package.json fixado em HyperFrames 0.10.21
-    pkg_json = hf_dir / "package.json"
-    pkg_json.write_text(
+    (hf_dir / "package.json").write_text(
         json.dumps({"name": project_id, "private": True, "dependencies": {"hyperframes": "0.10.21"}}, indent=2),
         encoding="utf-8",
     )
@@ -249,77 +249,233 @@ def compile_project_scenes(
         encoding="utf-8",
     )
 
+    words, timing_source = load_project_words(proj, spec)
+    face_segments, _fw, _fh = load_face_segments(proj)
+    cut_points = load_cut_points(proj)
+
     locked_ids: list[str] = []
     compiled_ids: list[str] = []
     scene_divs: list[str] = []
+    cenas_js: dict[str, Any] = {}
+    colors = kit["colors"]
+    cenas_colors = {
+        "papel": colors.get("bg_paper", "#FEF9F3"),
+        "destaque": colors.get("accent", "#E6D2A8"),
+        "tinta": colors.get("ink", "#2A241E"),
+        "vermelho": colors.get("warn", "#FF7E6B"),
+    }
 
-    for sc in spec.get("scenes", []):
-        sid = sc["id"]
+    for idx, sc in enumerate(spec.get("scenes", [])):
+        sid = str(sc["id"])
         cena_file = cenas_dir / f"{sid}.html"
         is_locked = bool(sc.get("locked", False))
+        stype = sc.get("type", "live_camera")
         if is_locked and force_unlocked_only and cena_file.is_file():
             locked_ids.append(sid)
-        else:
-            cena_file.write_text(_render_scene_html(sc, kit), encoding="utf-8")
+        elif stype == "custom_html":
+            if sc.get("html") and not (is_locked and force_unlocked_only):
+                cena_file.write_text(str(sc["html"]), encoding="utf-8")
             compiled_ids.append(sid)
+        else:
+            cena_file.write_text(render_scene_html(sc, kit), encoding="utf-8")
+            compiled_ids.append(sid)
+
         s0, s1 = float(sc["start"]), float(sc["end"])
-        label = escape(sc.get("name", sid))
+        if hold_end_s > 0 and voice_dur - 0.25 <= s1 <= voice_dur + 0.05:
+            s1 = round(voice_dur + hold_end_s, 3)
+        label = escape(str(sc.get("name", sid)))
+        track_idx = int(sc.get("track_index", 31 + idx))
         scene_divs.append(
             f'<div id="cena-{sid}" class="faixa" data-composition-id="{sid}" '
             f'data-composition-src="compositions/cenas/{sid}.html" data-start="{s0:.3f}" '
-            f'data-duration="{max(0.1, s1 - s0):.3f}" data-track-index="31" data-timeline-label="{label}" '
-            f'data-width="1080" data-height="1920"></div>'
+            f'data-duration="{max(0.1, s1 - s0):.3f}" data-track-index="{track_idx}" data-timeline-label="{label}" '
+            f'data-width="{kit["width"]}" data-height="{kit["height"]}"></div>'
+        )
+        cenas_js[sid] = {
+            "de": round(s0, 3),
+            "ate": round(s1, 3),
+            "duracao": round(max(0.1, s1 - s0), 3),
+            "largura": kit["width"],
+            "altura": kit["height"],
+            "seguro": [140, 230, 940, 1530],
+            "cores": cenas_colors,
+            "rosto": face_box_px(face_segments, s0 + 0.02, width=kit["width"], height=kit["height"]),
+            "palavras": [
+                {"texto": w["text"], "t": round(w["start"] - s0, 3), "fim": round(w["end"] - s0, 3)}
+                for w in words
+                if (s0 - 0.05) <= w["start"] < s1
+            ],
+            "tempo": timing_source,
+        }
+
+    # Fim parado opcional (segura_fim) sem quadros pretos
+    ultimo_tag = ""
+    ultimo_rel = _extract_last_frame(cut_mp4, hf_dir) if (hold_end_s > 0.02 or end_card_s > 0.05) else None
+    if ultimo_rel and (hold_end_s > 0.02 or end_card_s > 0.05):
+        fps = int(kit["fps"])
+        u_start = round(max(0.0, voice_dur - 2.0 / fps), 3)
+        u_extra = 0.35 if end_card_s > 0.05 else 0.0
+        u_dur = round(hold_end_s + u_extra + 2.0 / fps, 3)
+        ultimo_tag = (
+            f'<img id="ultimo" class="clip ultimo" src="{ultimo_rel}" alt="" '
+            f'data-start="{u_start:.3f}" data-duration="{u_dur:.3f}" data-track-index="2" '
+            f'data-timeline-label="Fim parado ({hold_end_s:g} s)" />'
         )
 
-    # Legendas automáticas (linha única -40%, y=1280 evitando colisão facial)
-    words = spec.get("words") or []
-    if not words and (recipe_dir / "whisperx.json").is_file():
-        wx = json.loads((recipe_dir / "whisperx.json").read_text(encoding="utf-8"))
-        words = wx.get("words") or []
+    # Cartão final opcional
+    if end_card.get("enabled") and end_card_s > 0.05:
+        card_start = round(voice_dur + hold_end_s, 3)
+        card_file = cenas_dir / "_end_card.html"
+        card_file.write_text(
+            render_end_card_html(end_card, kit, end_card_s, fade_in_bg=bool(ultimo_rel)),
+            encoding="utf-8",
+        )
+        scene_divs.append(
+            f'<div id="cena-_end_card" class="faixa" data-composition-id="_end_card" '
+            f'data-composition-src="compositions/cenas/_end_card.html" data-start="{card_start:.3f}" '
+            f'data-duration="{end_card_s:.3f}" data-track-index="48" data-timeline-label="Cartão Final" '
+            f'data-width="{kit["width"]}" data-height="{kit["height"]}"></div>'
+        )
+        compiled_ids.append("_end_card")
+
+    # Sincroniza projeto.json no hf/ para portao.py reconhecer segura_fim e cartao_final
+    hf_proj_json = hf_dir / "projeto.json"
+    hf_proj_data: dict[str, Any] = {}
+    if hf_proj_json.is_file():
+        try:
+            hf_proj_data = json.loads(hf_proj_json.read_text(encoding="utf-8"))
+        except Exception:
+            hf_proj_data = {}
+    hf_proj_data.update(
+        {
+            "titulo": spec.get("title") or project_id,
+            "segura_fim": hold_end_s,
+            "cartao_final": {"ligado": bool(end_card.get("enabled") and end_card_s > 0.05), "segundos": end_card_s},
+        }
+    )
+    hf_proj_json.write_text(json.dumps(hf_proj_data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    # Legendas automáticas com animação na timeline principal
     hidden_spans = [
-        (float(sc["start"]), float(sc["end"]))
+        (float(sc["start"]) - 0.08, float(sc["end"]))
         for sc in spec.get("scenes", [])
         if sc.get("hide_captions")
     ]
-    cues = _group_captions(words, max_chars=int(rules["caption_max_chars"]))
-    cap_y = int(rules["caption_y_default"])
-    cap_px = int(rules["caption_font_px"])
-    cap_divs: list[str] = []
-    for idx, cue in enumerate(cues):
-        mid = (cue["de"] + cue["ate"]) / 2
-        if any(a <= mid <= b for a, b in hidden_spans):
-            continue
-        cap_divs.append(
-            f'<div class="cap caption-cue clip" id="cap{idx}" data-start="{cue["de"]:.3f}" '
-            f'data-duration="{max(0.12, cue["ate"] - cue["de"]):.3f}" data-track-index="1" '
-            f'data-track-kind="captions" style="top:{cap_y}px;font-size:{cap_px}px">'
-            f'<span>{escape(cue["texto"])}</span></div>'
-        )
+    cues = group_captions(
+        words,
+        rules,
+        hidden_spans=hidden_spans,
+        cut_points=cut_points,
+        duration=voice_dur,
+        face_segments=face_segments,
+        spec_captions=spec.get("captions"),
+        width=kit["width"],
+        height=kit["height"],
+    )
 
+    cap_divs: list[str] = []
+    cap_tl_lines: list[str] = []
+    for cue in cues:
+        cid = cue["id"]
+        dur_c = max(0.12, round(cue["ate"] - cue["de"], 3))
+        inner = escape(cue["texto"]) if cue["style"] == "padrao" else f'<span>{escape(cue["texto"])}</span>'
+        cap_divs.append(
+            f'<div class="cap caption-cue clip" id="{cid}" data-start="{cue["de"]:.3f}" '
+            f'data-duration="{dur_c:.3f}" data-track-index="1" data-track-kind="captions" '
+            f'data-timeline-label="Legenda · {escape(cue["texto"])}" '
+            f'style="top:{cue["y"]}px;font-size:{cue["font_px"]}px">{inner}</div>'
+        )
+        cap_tl_lines.append(
+            f'tl.fromTo("#{cid}",{{"opacity":0,"y":14}},{{"opacity":1,"y":0,"duration":0.12,"immediateRender":false}},{cue["de"]:g});'
+        )
+        cap_tl_lines.append(f'tl.set("#{cid}",{{"opacity":0}},{cue["ate"]:g});')
+
+    cam_lines = build_camera_events(
+        spec,
+        rules,
+        duration=total_dur,
+        cut_points=cut_points,
+        face_segments=face_segments,
+        width=kit["width"],
+        height=kit["height"],
+    )
+    sfx_clips = build_sfx_plan(settings, proj, hf_dir, spec, total_dur)
+    sfx_tags = [
+        f'<audio id="{c["id"]}" src="{escape(c["src"])}" data-start="{c["start"]:.3f}" '
+        f'data-duration="{c["duration"]:.3f}" data-media-start="{c["media_start"]:.4f}" '
+        f'data-volume="{c["volume"]:.3f}"'
+        + (f' data-fade-out="{c["fade_out"]:.3f}"' if c["fade_out"] > 0 else "")
+        + f' data-track-index="{81 + i}" data-timeline-label="{escape(c["label"])}"></audio>'
+        for i, c in enumerate(sfx_clips)
+    ]
+
+    tl_init = [
+        'tl.fromTo("#frame",{"clipPath":"inset(0px 0px 0px 0px round 0px)","opacity":1},{"clipPath":"inset(0px 0px 0px 0px round 0px)","opacity":1,"duration":0.04,"ease":"none"},0);',
+        'tl.fromTo(".camera",{"x":0.0,"y":0.0,"scale":1.0},{"x":0.0,"y":0.0,"scale":1.0,"duration":0.04,"ease":"none"},0);',
+        'tl.fromTo("#bg",{"opacity":0},{"opacity":0,"duration":0.04,"ease":"none"},0);',
+        'tl.fromTo("#borda",{"opacity":0},{"opacity":0,"duration":0.04,"ease":"none"},0);',
+    ]
+    tl_all = "\n".join([*tl_init, *cam_lines, *cap_tl_lines])
+    cenas_script = (
+        "<script>window.__cenas = "
+        + json.dumps(cenas_js, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
+        + ";</script>\n"
+    )
+    gsap_src = "assets/gsap.min.js" if has_local_gsap else "https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js"
     title = escape(spec.get("title") or project_id)
+    bg_css = f"background-color:{colors.get('bg_paper', '#FEF9F3')};"
+    cap_style = cues[0]["style"] if cues else str((spec.get("captions") or {}).get("style") or rules.get("caption_style", "discreta"))
+    cap_css = (
+        '.cap{position:absolute;left:145px;right:145px;text-align:center;white-space:nowrap;opacity:0;z-index:50;font-family:PoppinsBold,Montserrat,sans-serif;font-weight:900;color:#ffffff;letter-spacing:.5px;-webkit-text-stroke:10px #2A241E;paint-order:stroke fill;text-shadow:0 6px 18px rgba(0,0,0,.45)}'
+        if cap_style == "padrao"
+        else f'.cap{{position:absolute;left:145px;right:145px;text-align:center;white-space:nowrap;opacity:0;z-index:50;font-family:PoppinsBold,Montserrat,sans-serif}}\n  .cap span{{display:inline-block;white-space:nowrap;font-weight:700;color:{colors["caption_text"]};line-height:1.06;text-shadow:0 6px 24px rgba(15,12,8,.88),0 2px 6px rgba(0,0,0,.96)}}'
+    )
+
     html_out = f"""<!DOCTYPE html>
 <html lang="pt-BR"><head>
-<meta charset="UTF-8"><meta name="viewport" content="width=1080, height=1920">
+<meta charset="UTF-8"><meta name="viewport" content="width={kit['width']}, height={kit['height']}">
 <title>{title}</title>
-<script src="https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js"></script>
-<style>
-  @font-face{{font-family:PoppinsBold;src:url("assets/fontes/Poppins-Bold.ttf") format("truetype");font-weight:700}}
-  @font-face{{font-family:OpenSauceOne;src:url("assets/fontes/OpenSauceOne-Bold.ttf") format("truetype");font-weight:700}}
+<script src="{gsap_src}"></script>
+{cenas_script}<style>
+  @font-face{{font-family:Montserrat;src:url("assets/fontes/Montserrat.ttf") format("truetype");font-weight:100 900;font-display:block}}
+  @font-face{{font-family:Caveat;src:url("assets/fontes/Caveat.ttf") format("truetype");font-weight:400 700;font-display:block}}
+  @font-face{{font-family:OpenSauceOne;src:url("assets/fontes/OpenSauceOne-Regular.ttf") format("truetype");font-weight:400;font-display:block}}
+  @font-face{{font-family:OpenSauceOne;src:url("assets/fontes/OpenSauceOne-Bold.ttf") format("truetype");font-weight:700;font-display:block}}
+  @font-face{{font-family:TimesBoldItalic;src:url("assets/fontes/TimesBoldItalic.ttf") format("truetype");font-weight:700;font-style:italic;font-display:block}}
+  @font-face{{font-family:PoppinsBold;src:url("assets/fontes/Poppins-Bold.ttf") format("truetype");font-weight:700;font-display:block}}
   *{{box-sizing:border-box;margin:0;padding:0}}
-  html,body{{width:1080px;height:1920px;overflow:hidden;background:#000}}
-  #root{{position:relative;width:100%;height:100%;overflow:hidden;background:#000}}
-  #cam{{position:absolute;left:0;top:0;width:1080px;height:1920px;object-fit:cover}}
-  .faixa{{position:absolute;inset:0;pointer-events:none}}
-  .cap{{position:absolute;left:145px;right:145px;text-align:center;white-space:nowrap;opacity:0;z-index:50;font-family:PoppinsBold,sans-serif}}
-  .cap span{{display:inline-block;white-space:nowrap;font-weight:700;color:{kit['colors']['caption_text']};line-height:1.06;text-shadow:0 6px 24px rgba(15,12,8,.88),0 2px 6px rgba(0,0,0,.96)}}
+  html,body{{width:{kit['width']}px;height:{kit['height']}px;overflow:hidden;background:#000}}
+  #root{{position:relative;width:100%;height:100%;overflow:hidden;font-family:Montserrat,sans-serif;background:#000}}
+  #palco{{position:absolute;inset:0}}
+  #bg{{position:absolute;inset:0;opacity:0;{bg_css}}}
+  #borda{{position:absolute;left:520px;top:980px;width:400px;height:540px;border-radius:40px;opacity:0}}
+  #frame{{position:absolute;left:0;top:0;width:{kit['width']}px;height:{kit['height']}px;overflow:hidden}}
+  #inner{{position:absolute;left:0;top:0;width:{kit['width']}px;height:{kit['height']}px;transform-origin:0 0}}
+  #cam,.ultimo{{position:absolute;left:0;top:0;width:{kit['width']}px;height:{kit['height']}px;object-fit:cover}}
+  #pecas,.faixa{{position:absolute;inset:0;pointer-events:none}}
+  {cap_css}
 </style></head>
 <body>
-<div id="root" data-composition-id="main" data-start="0" data-duration="{dur:.3f}" data-width="1080" data-height="1920" data-fps="{kit['fps']}">
-  <video id="cam" src="assets/cut.mp4" muted playsinline data-start="0" data-duration="{dur:.3f}" data-track-index="0" data-timeline-label="Vídeo Principal"></video>
+<div id="root" data-composition-id="main" data-start="0" data-duration="{total_dur:.3f}" data-width="{kit['width']}" data-height="{kit['height']}" data-fps="{kit['fps']}">
+<div id="palco" data-track-index="60" data-timeline-label="Câmera e cenas">
+<div id="bg" data-track-index="63" data-timeline-label="Papel de fundo"></div>
+<div id="borda" data-track-index="64" data-timeline-label="Borda da moldura"></div>
+<div id="frame" data-track-index="62" data-timeline-label="Moldura: recorte"><div id="inner" class="camera" data-track-index="61" data-timeline-label="Câmera: zoom e posição">{ultimo_tag}
+  <video id="cam" src="assets/cut.mp4" muted playsinline data-start="0" data-duration="{voice_dur:.3f}" data-media-start="0.0" data-track-index="0" data-timeline-label="Vídeo Principal"></video>
+</div></div>
+<div id="pecas" data-track-index="67" data-timeline-label="Camada das peças">
   {"".join(scene_divs)}
   {"".join(cap_divs)}
-  <audio id="voz" src="assets/cut.mp4" data-start="0" data-duration="{dur:.3f}" data-track-index="80" data-timeline-label="Voz"></audio>
 </div>
+</div>
+<audio id="voz" src="assets/cut.mp4" data-start="0" data-duration="{voice_dur:.3f}" data-media-start="0.0" data-track-index="80" data-timeline-label="Voz"></audio>
+{"".join(sfx_tags)}
+</div>
+<script>
+const tl = gsap.timeline({{ paused: true }});
+{tl_all}
+window.__timelines["main"] = tl;
+</script>
 </body></html>
 """
     (hf_dir / "index.html").write_text(html_out, encoding="utf-8")
@@ -327,9 +483,14 @@ def compile_project_scenes(
     return {
         "project_id": project_id,
         "brand_kit": kit.get("id"),
-        "duration_s": round(dur, 3),
+        "duration_s": total_dur,
+        "voice_duration_s": round(voice_dur, 3),
+        "timing_source": timing_source,
         "compiled_scenes": compiled_ids,
         "locked_scenes_preserved": locked_ids,
         "captions_count": len(cap_divs),
+        "sfx_count": len(sfx_clips),
+        "gsap_local": has_local_gsap,
+        "warnings": _collect_asset_warnings(hf_dir, spec, bool(face_segments)),
         "studio_url": f"{settings.hf_studio_url.rstrip('/')}/#project/{project_id}",
     }

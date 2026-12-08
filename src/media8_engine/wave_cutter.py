@@ -143,3 +143,93 @@ def run_wave_cut(
         "breaths_ge_025s": breaths,
         "cut_ok": len(breaths) == 0,
     }
+
+
+def _extract_raw_words(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    raw = payload.get("words")
+    if not raw and isinstance(payload.get("segments"), list):
+        raw = [w for seg in payload["segments"] for w in (seg.get("words") or [])]
+    out: list[dict[str, Any]] = []
+    for item in raw or []:
+        if not isinstance(item, dict):
+            continue
+        txt = str(item.get("text") or item.get("word") or item.get("texto") or "").strip()
+        if not txt:
+            continue
+        t0 = item.get("start", item.get("t"))
+        if t0 is None:
+            continue
+        t1 = item.get("end", item.get("fim", float(t0) + 0.08))
+        out.append({"text": txt, "start": float(t0), "end": max(float(t0) + 0.05, float(t1))})
+    return out
+
+
+def run_word_wave_align(
+    settings: Settings,
+    project_id: str,
+    *,
+    source_rel: str = "derived/cut.mp4",
+    transcript_rel: str = "recipe/whisperx.json",
+) -> dict[str, Any]:
+    """Mede o início real de cada palavra na onda do áudio e grava recipe/palavras_onda.json."""
+    proj = settings.projects_dir / project_id
+    video = (proj / source_rel).resolve()
+    transcript = (proj / transcript_rel).resolve()
+    if not video.is_file():
+        raise FileNotFoundError(f"Vídeo não encontrado para alinhamento na onda: {video}")
+    if not transcript.is_file():
+        raise FileNotFoundError(f"Transcrição não encontrada: {transcript}")
+
+    raw_data = json.loads(transcript.read_text(encoding="utf-8"))
+    words = _extract_raw_words(raw_data if isinstance(raw_data, dict) else {})
+    if not words:
+        raise ValueError(f"Transcrição {transcript.name} não possui palavras com timestamps.")
+
+    if str(settings.vendor_helpers_dir) not in sys.path:
+        sys.path.insert(0, str(settings.vendor_helpers_dir))
+    import corte_por_onda as onda  # type: ignore
+    import palavras_na_onda as pno  # type: ignore
+
+    db = onda.envelope(video, None)
+    th = float(onda.threshold(db))
+    measured = pno.medir_palavras(db, th, words)
+
+    out_payload = {
+        "video": str(video),
+        "transcricao": str(transcript),
+        "limiar_db": round(th, 2),
+        "palavras": measured,
+    }
+    recipe_out = proj / "recipe" / "palavras_onda.json"
+    recipe_out.parent.mkdir(parents=True, exist_ok=True)
+    recipe_out.write_text(json.dumps(out_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    edit_out = proj / "derived" / "edit" / "palavras_onda.json"
+    edit_out.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(recipe_out, edit_out)
+
+    moved = sum(1 for item in measured if abs(float(item.get("dif", 0.0))) >= 0.05)
+    return {
+        "project_id": project_id,
+        "saved_to": str(recipe_out),
+        "limiar_db": round(th, 2),
+        "words_count": len(measured),
+        "moved_ge_005s": moved,
+    }
+
+
+def load_cut_points(proj_dir: Path) -> list[float]:
+    """Lê os instantes de corte (início dos segmentos >= 1) de cut_timeline.json."""
+    for cand in (proj_dir / "recipe" / "cut_timeline.json", proj_dir / "derived" / "edit" / "cut_timeline.json"):
+        if cand.is_file():
+            try:
+                data = json.loads(cand.read_text(encoding="utf-8"))
+                segs = data.get("segments") or []
+                return sorted(
+                    round(float(seg["out_start"]), 3)
+                    for seg in segs[1:]
+                    if isinstance(seg, dict) and seg.get("out_start") is not None and float(seg["out_start"]) > 0.02
+                )
+            except Exception:
+                return []
+    return []
