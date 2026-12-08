@@ -1,0 +1,14 @@
+EFEITO: tick  (arquivo assets/sfx/sinteticos/tick.wav)
+SOM: toque seco e curto de madeira
+
+ORIGEM:        nao vem de terceiros. O arquivo e gerado pelo proprio codigo do editor-video, em
+               helpers/make_sfx.py (funcao tick()): duas frequencias inarmonicas com queda muito
+               curta, em numpy, com semente fixa, entao rodar de novo da os mesmos bytes.
+COMO REFAZER:  uv run python helpers/make_sfx.py --only tick
+AUTOR:         SHK Solucoes Digitais (o codigo deste projeto)
+LICENCA:       a mesma do editor-video (veja LICENSE.md). Nao existe licenca de terceiros aqui,
+               nao existe nada a creditar e nao existe restricao de redistribuicao.
+CREDITO:       nao se aplica
+
+MEDIDAS DO ARQUIVO: 0,070 s, ponto forte em 0,000 s, pico -3,00 dBFS,
+janela de 200 ms -19,59 LUFS (-16,67 LUFS com o volume 1.0 do editor).

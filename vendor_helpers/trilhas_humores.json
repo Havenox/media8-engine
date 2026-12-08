@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "about": "Humores da biblioteca de trilhas (helpers/trilhas.py) e o pedido pronto de cada um para o gen_music.py --humor. Só texto: nenhuma música vai junto com a skill.",
+  "moods": [
+    {
+      "id": "animada",
+      "label": "Animada",
+      "when": "energia, oferta, novidade",
+      "prompt": "Upbeat energetic instrumental for a social media ad, bright electronic pop with punchy drums, around 118 bpm, happy and exciting, steady energy from the first second, no vocals, leaves space for voiceover"
+    },
+    {
+      "id": "inspiradora",
+      "label": "Inspiradora",
+      "when": "conquista, virada de vida, motivação",
+      "prompt": "Inspiring motivational instrumental, uplifting piano and soft strings over a steady modern beat, around 95 bpm, hopeful and determined, builds gently, no vocals, leaves space for voiceover"
+    },
+    {
+      "id": "triste",
+      "label": "Triste",
+      "when": "dor, problema, desabafo",
+      "prompt": "Sad emotional instrumental, gentle solo piano with soft ambient pads, slow around 70 bpm, melancholic and reflective, sparse, no drums, no vocals, leaves space for voiceover"
+    },
+    {
+      "id": "tensa",
+      "label": "Tensa",
+      "when": "segredo, alerta, erro que as pessoas cometem",
+      "prompt": "Tense suspenseful instrumental, low pulsing synth bass and ticking percussion, dark cinematic atmosphere, around 90 bpm, mysterious and urgent, no vocals, leaves space for voiceover"
+    },
+    {
+      "id": "calma",
+      "label": "Calma",
+      "when": "explicação, tutorial, confiança",
+      "prompt": "Calm confident instrumental, soft lo-fi beat with warm electric piano, around 85 bpm, relaxed and trustworthy, steady, no vocals, leaves space for voiceover"
+    },
+    {
+      "id": "epica",
+      "label": "Épica",
+      "when": "revelação, resultado, grande virada",
+      "prompt": "Epic cinematic instrumental, big drums and rising orchestral strings, powerful and triumphant, around 100 bpm, dramatic build, no vocals, leaves space for voiceover"
+    },
+    {
+      "id": "divertida",
+      "label": "Divertida",
+      "when": "humor, bastidor, conteúdo leve",
+      "prompt": "Playful fun instrumental, quirky ukulele and light percussion with claps, around 110 bpm, cheerful and light, no vocals, leaves space for voiceover"
+    },
+    {
+      "id": "luxo",
+      "label": "Luxo",
+      "when": "produto premium, sofisticação",
+      "prompt": "Elegant sophisticated instrumental, smooth deep house groove with soft piano chords, around 120 bpm, premium and stylish, no vocals, leaves space for voiceover"
+    }
+  ],
+  "beats": {
+    "GANCHO": ["tensa", "animada"],
+    "PROBLEMA": ["triste", "tensa"],
+    "VIRADA": ["inspiradora", "epica"],
+    "PROVA": ["epica", "calma"],
+    "CHAMADA": ["animada", "inspiradora"],
+    "PASSO": ["calma"],
+    "RESULTADO": ["epica", "inspiradora"],
+    "CONTEXTO": ["calma", "triste"],
+    "EXPERIENCIA": ["inspiradora", "divertida"],
+    "RECOMENDACAO": ["animada", "calma"]
+  }
+}

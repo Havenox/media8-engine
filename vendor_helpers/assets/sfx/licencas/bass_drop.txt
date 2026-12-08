@@ -1,0 +1,32 @@
+EFEITO: bass_drop  (arquivo assets/sfx/sinteticos/bass_drop.wav)
+NOMES EM PORTUGUES: grave (grave, boom)
+SOM: grave que cai
+
+ORIGEM:        nao vem de terceiros. O arquivo e gerado pelo proprio codigo do editor-video, em
+               helpers/make_sfx.py (funcao bass_drop()), so com numpy e com semente fixa, entao rodar de
+               novo da exatamente os mesmos bytes. Nenhuma gravacao entra nele.
+COMO REFAZER:  uv run python helpers/make_sfx.py --only bass_drop
+AUTOR:         SHK Solucoes Digitais (o codigo deste projeto)
+LICENCA:       a mesma do editor-video (veja LICENSE.md). Nao existe licenca de terceiros aqui,
+               nao existe nada a creditar e nao existe restricao de redistribuicao.
+CREDITO:       nao se aplica
+
+-------------------------------------------------------------------------------
+COMO O SOM E FEITO
+-------------------------------------------------------------------------------
+seno que desce de 150 Hz para 26 Hz (constante de 75 ms), saturado (tanh 2,2) para aparecer em caixa
+pequena, com envelope que cai 27 dB em 1 s, e um estalo de 15 ms (ruido de 400 a 1200 Hz) 30 dB
+abaixo; 1,05 s.
+O volume sai acertado pelo proprio gerador (helpers/make_sfx.py, KIT_LEVELS e kit_gain_db).
+
+MEDIDAS DO ARQUIVO FINAL: 1,050 s, ponto forte em 0,016 s, pico -8,58 dBFS,
+janela de 200 ms -12,92 LUFS e janela de 3 s -24,13 LUFS no arquivo
+(com o volume 1.0 do editor: -10,00 e -21,21 LUFS).
+NIVEL: acertado pelo gerador: janela de 200 ms em -10,0 LUFS com volume 1.0, sem passar de -20,0 na
+janela de 3 s.
+
+OBSERVACAO: Mede quase igual ao modelo: 97% da energia abaixo de 150 Hz (99% nele), o mesmo centro
+do som (66 Hz) e o mesmo desenho de volume. Em caixinha de celular quase nao se ouve grave tao
+baixo; ele funciona em fone e em caixa de som.
+O som de referencia que serviu de modelo foi usado so para medir (duracao, volume, faixa de
+frequencia, ponto forte). Nenhum pedaco dele foi copiado, cortado, misturado ou entregue.

@@ -1,0 +1,277 @@
+"""Clientes HTTP para os serviços satélites (bgremover, whisperx, rea-video, hf-studio, hf-renderer)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from media8_engine.config import Settings
+from media8_engine.gpu_lock import GpuLockManager
+
+
+def _headers(api_key: str = "", bearer: str = "") -> dict[str, str]:
+    h: dict[str, str] = {}
+    if api_key.strip():
+        h["X-API-Key"] = api_key.strip()
+    if bearer.strip():
+        h["Authorization"] = f"Bearer {bearer.strip()}"
+    return h
+
+
+async def probe_satellites(settings: Settings) -> dict[str, Any]:
+    targets = {
+        "bgremover": (settings.bgr_url, {}),
+        "whisperx": (settings.whisperx_url, {}),
+        "rea_video": (settings.rea_video_url, {}),
+        "hf_studio": (settings.hf_studio_url, {}),
+        "hf_renderer": (settings.hf_renderer_url, {}),
+    }
+    out: dict[str, Any] = {}
+    async with httpx.AsyncClient(timeout=3.0) as client:
+        for name, (base, hdr) in targets.items():
+            url = f"{base.rstrip('/')}/health"
+            try:
+                r = await client.get(url, headers=hdr)
+                data = r.json() if "application/json" in r.headers.get("content-type", "") else {}
+                out[name] = {
+                    "reachable": r.is_success,
+                    "status_code": r.status_code,
+                    "url": base,
+                    "gpu_name": data.get("gpu_name"),
+                    "vram_free_mb": data.get("vram_free_mb"),
+                    "worker_active": data.get("worker_active"),
+                }
+            except Exception as exc:
+                out[name] = {"reachable": False, "url": base, "error": str(exc)[:140]}
+    return out
+
+
+async def transcribe_via_whisperx(
+    settings: Settings,
+    gpu_lock: GpuLockManager,
+    *,
+    server_path: Path,
+    language: str = "pt",
+    model: str = "large-v3-turbo",
+    diarize: bool = False,
+    align: bool = True,
+) -> dict[str, Any]:
+    payload = {
+        "server_path": str(server_path),
+        "language": language,
+        "model": model,
+        "diarize": diarize,
+        "align": align,
+        "vad_method": "silero",
+    }
+    async with gpu_lock.hold(owner="media8-engine", service="whisperx", operation=f"transcribe:{server_path.name}"):
+        async with httpx.AsyncClient(timeout=900.0) as client:
+            r = await client.post(
+                f"{settings.whisperx_url.rstrip('/')}/v1/transcribe-json?wait=true",
+                json=payload,
+                headers=_headers(api_key=settings.whisperx_api_key),
+            )
+            r.raise_for_status()
+            return r.json()
+
+
+async def analyze_reference_via_rea(
+    settings: Settings,
+    gpu_lock: GpuLockManager,
+    *,
+    server_path: Path,
+    lang: str = "en",
+    ocr: bool = True,
+    stems: bool = True,
+    packaging: bool = True,
+) -> dict[str, Any]:
+    payload = {
+        "server_path": str(server_path),
+        "lang": lang,
+        "ocr": ocr,
+        "stems": stems,
+        "packaging": packaging,
+        "engine": "hyperframes",
+    }
+    async with gpu_lock.hold(owner="media8-engine", service="rea-video", operation=f"decompose:{server_path.name}"):
+        async with httpx.AsyncClient(timeout=900.0) as client:
+            r = await client.post(
+                f"{settings.rea_video_url.rstrip('/')}/v1/decompose-json?wait=true",
+                json=payload,
+                headers=_headers(api_key=settings.rea_video_api_key),
+            )
+            r.raise_for_status()
+            return r.json()
+
+
+async def cutout_via_bgremover(
+    settings: Settings,
+    gpu_lock: GpuLockManager,
+    *,
+    clip_path: Path,
+    out_path: Path,
+    mode: str = "prompt",
+    prompts: list[str] | None = None,
+    exclude_prompts: list[str] | None = None,
+    points: list[dict[str, Any]] | None = None,
+    profile: str = "webm-alpha",
+    feather_px: float = 0.0,
+    morph_close_px: int | None = None,
+    fill_holes_max_area: int | None = None,
+) -> dict[str, Any]:
+    # Regra Padrão Ouro v2: nunca remover microfone/suporte sobrepostos ao corpo
+    resolved_prompts = prompts if prompts is not None else ["person", "microphone", "microphone stand"]
+    clip_cfg: dict[str, Any] = {
+        "mode": mode,
+        "prompts": resolved_prompts if mode == "prompt" else [],
+        "exclude_prompts": exclude_prompts or [],
+        "points": points or [],
+        "feather_px": feather_px,
+        "decontaminate": True,
+    }
+    if morph_close_px is not None:
+        clip_cfg["morph_close_px"] = morph_close_px
+    if fill_holes_max_area is not None:
+        clip_cfg["fill_holes_max_area"] = fill_holes_max_area
+    config_obj: dict[str, Any] = {
+        "profile": profile,
+        "concat": False,
+        "output_name": out_path.name,
+        "clips": [clip_cfg],
+    }
+
+    # Cache determinístico por sha256 + parâmetros
+    h = hashlib.sha256()
+    with clip_path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    cache_key = hashlib.sha256((h.hexdigest() + json.dumps(config_obj, sort_keys=True)).encode()).hexdigest()[:16]
+    meta_path = out_path.with_suffix(out_path.suffix + ".meta.json")
+    if out_path.is_file() and meta_path.is_file():
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if meta.get("cache_key") == cache_key:
+                return {"cached": True, "output": str(out_path), "cache_key": cache_key, **meta}
+        except Exception:
+            pass
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    headers = _headers(api_key=settings.bgr_api_key)
+    async with gpu_lock.hold(owner="media8-engine", service="background-remover", operation=f"cutout:{clip_path.name}"):
+        async with httpx.AsyncClient(timeout=900.0) as client:
+            with clip_path.open("rb") as f_bin:
+                files = {"files": (clip_path.name, f_bin, "video/mp4")}
+                data = {"config": json.dumps(config_obj)}
+                r = await client.post(f"{settings.bgr_url.rstrip('/')}/v1/jobs", files=files, data=data, headers=headers)
+                r.raise_for_status()
+                job = r.json()
+            job_id = job["job_id"]
+
+            import asyncio
+
+            final_status: dict[str, Any] = {}
+            for _ in range(360):
+                sr = await client.get(f"{settings.bgr_url.rstrip('/')}/v1/jobs/{job_id}", headers=headers)
+                sr.raise_for_status()
+                final_status = sr.json()
+                if final_status["status"] == "completed":
+                    break
+                if final_status["status"] in ("failed", "cancelled"):
+                    raise RuntimeError(f"bgremover falhou: {final_status.get('error')}")
+                await asyncio.sleep(1.5)
+            else:
+                raise TimeoutError(f"bgremover timeout para job {job_id}")
+
+            dl = await client.get(f"{settings.bgr_url.rstrip('/')}/v1/jobs/{job_id}/download", headers=headers)
+            dl.raise_for_status()
+            tmp = out_path.with_suffix(".part" + out_path.suffix)
+            tmp.write_bytes(dl.content)
+            tmp.replace(out_path)
+            try:
+                await client.delete(f"{settings.bgr_url.rstrip('/')}/v1/jobs/{job_id}", headers=headers)
+            except Exception:
+                pass
+
+    meta_payload = {
+        "cached": False,
+        "cache_key": cache_key,
+        "job_id": job_id,
+        "output": str(out_path),
+        "size_bytes": out_path.stat().st_size,
+        "prompts_used": final_status.get("prompts_used"),
+        "segmenter_used": final_status.get("segmenter_used"),
+        "timings": final_status.get("timings"),
+    }
+    meta_path.write_text(json.dumps(meta_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return meta_payload
+
+
+async def render_project_via_hf(
+    settings: Settings,
+    gpu_lock: GpuLockManager,
+    *,
+    project_hf_dir: Path,
+    output_mp4: Path,
+    quality: str = "delivery",
+    fps: int = 30,
+    gpu: bool = True,
+) -> dict[str, Any]:
+    """Dispara render direto no hf-renderer (:9847) sob GPU Lock e salva em output_mp4."""
+    payload = {
+        "projectDir": str(project_hf_dir),
+        "format": "mp4",
+        "quality": quality,
+        "fps": fps,
+        "gpu": gpu,
+    }
+    headers = _headers(bearer=settings.hf_renderer_token)
+    headers["Content-Type"] = "application/json"
+
+    output_mp4.parent.mkdir(parents=True, exist_ok=True)
+    completed_evt: dict[str, Any] | None = None
+    async with gpu_lock.hold(owner="media8-engine", service="hf-renderer", operation=f"render:{project_hf_dir.parent.name}"):
+        async with httpx.AsyncClient(timeout=1800.0) as client:
+            async with client.stream(
+                "POST",
+                f"{settings.hf_renderer_url.rstrip('/')}/render/stream",
+                json=payload,
+                headers=headers,
+            ) as resp:
+                resp.raise_for_status()
+                async for line in resp.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    raw = line[5:].strip()
+                    if not raw:
+                        continue
+                    try:
+                        evt = json.loads(raw)
+                    except ValueError:
+                        continue
+                    if evt.get("type") == "complete":
+                        completed_evt = evt
+                    elif evt.get("type") == "error":
+                        raise RuntimeError(evt.get("error") or "Erro no hf-renderer")
+
+            if not completed_evt or not completed_evt.get("outputUrl"):
+                raise RuntimeError("hf-renderer concluiu stream sem outputUrl")
+
+            dl = await client.get(
+                f"{settings.hf_renderer_url.rstrip('/')}{completed_evt['outputUrl']}",
+                headers=_headers(bearer=settings.hf_renderer_token),
+            )
+            dl.raise_for_status()
+            tmp = output_mp4.with_suffix(".part.mp4")
+            tmp.write_bytes(dl.content)
+            tmp.replace(output_mp4)
+
+    return {
+        "output_mp4": str(output_mp4),
+        "size_bytes": output_mp4.stat().st_size,
+        "perf": completed_evt.get("perf"),
+        "gpu": gpu,
+    }

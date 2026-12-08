@@ -1,0 +1,32 @@
+EFEITO: rewind  (arquivo assets/sfx/sinteticos/rewind.wav)
+NOMES EM PORTUGUES: rebobinar (rebobinando, voltar_no_tempo, fita)
+SOM: fita rebobinando
+
+ORIGEM:        nao vem de terceiros. O arquivo e gerado pelo proprio codigo do editor-video, em
+               helpers/make_sfx.py (funcao rewind()), so com numpy e com semente fixa, entao rodar de
+               novo da exatamente os mesmos bytes. Nenhuma gravacao entra nele.
+COMO REFAZER:  uv run python helpers/make_sfx.py --only rewind
+AUTOR:         SHK Solucoes Digitais (o codigo deste projeto)
+LICENCA:       a mesma do editor-video (veja LICENSE.md). Nao existe licenca de terceiros aqui,
+               nao existe nada a creditar e nao existe restricao de redistribuicao.
+CREDITO:       nao se aplica
+
+-------------------------------------------------------------------------------
+COMO O SOM E FEITO
+-------------------------------------------------------------------------------
+som embolado (tom com harmonicos, subindo de 80 para 900 Hz com tremido aleatorio), zumbido de motor
+e chiado picotado, ficando mais forte ate 1,28 s; depois a fita para (o tom cai) e um baque de 70
+Hz; 1,5 s.
+O volume sai acertado pelo proprio gerador (helpers/make_sfx.py, KIT_LEVELS e kit_gain_db).
+
+MEDIDAS DO ARQUIVO FINAL: 1,500 s, ponto forte em 1,148 s, pico -8,52 dBFS,
+janela de 200 ms -15,41 LUFS e janela de 3 s -22,92 LUFS no arquivo
+(com o volume 1.0 do editor: -12,49 e -20,00 LUFS).
+NIVEL: acertado pelo gerador: janela de 3 s em -20,0 LUFS com volume 1.0 (som longo: 6 dB abaixo da
+voz de -14 LUFS).
+
+OBSERVACAO: Nenhuma gravacao CC0 tinha a fita acelerando e subindo de tom como o modelo. O centro do
+som ficou em 2101 Hz contra 1978 Hz. O modelo tem 4 s; este tem 1,5 s. O ponto forte e o fim da
+aceleracao, em 1,148 s: o som comeca 1,15 s antes do "at" e a parada vem logo depois dele.
+O som de referencia que serviu de modelo foi usado so para medir (duracao, volume, faixa de
+frequencia, ponto forte). Nenhum pedaco dele foi copiado, cortado, misturado ou entregue.

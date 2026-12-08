@@ -1,0 +1,32 @@
+EFEITO: error  (arquivo assets/sfx/sinteticos/error.wav)
+NOMES EM PORTUGUES: erro (erro, negado)
+SOM: buzina de erro: uma nota curta e outra mais grave e mais longa
+
+ORIGEM:        nao vem de terceiros. O arquivo e gerado pelo proprio codigo do editor-video, em
+               helpers/make_sfx.py (funcao error()), so com numpy e com semente fixa, entao rodar de
+               novo da exatamente os mesmos bytes. Nenhuma gravacao entra nele.
+COMO REFAZER:  uv run python helpers/make_sfx.py --only error
+AUTOR:         SHK Solucoes Digitais (o codigo deste projeto)
+LICENCA:       a mesma do editor-video (veja LICENSE.md). Nao existe licenca de terceiros aqui,
+               nao existe nada a creditar e nao existe restricao de redistribuicao.
+CREDITO:       nao se aplica
+
+-------------------------------------------------------------------------------
+COMO O SOM E FEITO
+-------------------------------------------------------------------------------
+duas notas de onda quadrada (so harmonicos impares): 139 Hz por 0,15 s e, depois de 30 ms, 104 Hz
+por 0,46 s caindo 30 dB; filtro que tira abaixo de 200 Hz e acima de 2,6 kHz, com um leve reforco em
+560 Hz; 0,66 s.
+O volume sai acertado pelo proprio gerador (helpers/make_sfx.py, KIT_LEVELS e kit_gain_db).
+
+MEDIDAS DO ARQUIVO FINAL: 0,660 s, ponto forte em 0,188 s, pico -8,81 dBFS,
+janela de 200 ms -16,92 LUFS e janela de 3 s -26,59 LUFS no arquivo
+(com o volume 1.0 do editor: -14,00 e -23,67 LUFS).
+NIVEL: acertado pelo gerador: janela de 200 ms em -14,0 LUFS com volume 1.0, sem passar de -20,0 na
+janela de 3 s.
+
+OBSERVACAO: O modelo e uma buzina com uma parte curta e outra mais grave e mais longa. Esta tem o
+mesmo desenho, com outras notas: o centro do som ficou em 504 Hz contra 511 Hz e 56% da energia fica
+entre 400 Hz e 1 kHz, como no modelo. O ponto forte e a segunda nota, em 0,188 s.
+O som de referencia que serviu de modelo foi usado so para medir (duracao, volume, faixa de
+frequencia, ponto forte). Nenhum pedaco dele foi copiado, cortado, misturado ou entregue.

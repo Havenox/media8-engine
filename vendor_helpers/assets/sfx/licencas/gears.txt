@@ -1,0 +1,82 @@
+EFEITO: gears  (arquivo assets/sfx/gears.wav)
+NOMES EM PORTUGUES: engrenagens (engrenagem, mecanismo, relogio)
+SOM: catraca de corda girando com um baque grave que cresce no meio
+
+Este efeito junta DOIS arquivos CC0 e um grave feito pelo codigo deste projeto.
+
+-------------------------------------------------------------------------------
+PARTE 1 - a catraca
+-------------------------------------------------------------------------------
+TITULO:        Winder #1 (som numero 1674)
+PAGINA:        https://bigsoundbank.com/winder-1-s1674.html
+ARQUIVO BAIXADO: https://bigsoundbank.com/UPLOAD/bwf-en/1674.wav
+                 (WAV 48 kHz, 24 bits, mono, 9,93 s; estudio, SoundDevices MixPre-3 + Sennheiser ME66)
+AUTOR:         Joseph SARDIN (BigSoundBank.com). A ficha tecnica da pagina traz "Author : Joseph SARDIN".
+LICENCA:       CC0 (dominio publico)
+CITACAO DA LICENCA, como aparece na pagina do som:
+               "License CC0 (public domain): Free and royalty-free"
+               "Yes, because I intentionally release it under the CC0 license (public-domain equivalent).
+                You can download and use it without paying, without creating an account, and without
+                asking for permission."
+               A pagina de licencas do site (https://bigsoundbank.com/licenses.html) diz, em
+               "You are allowed to": "Share, copy, distribute and communicate the material by all means
+               and in all formats." / "Adapt, remix, transform and create from material." / "Use,
+               including for commercial purposes." / "Without any restrictions." e chama a licenca de
+               "CC0 1.0 Universal".
+LIDO EM:       16/09/2026
+CREDITO:       nao e obrigatorio (CC0). A mesma pagina de licencas PEDE (nao exige) um credito:
+               "Add in your credits: 'Additional sounds: Joseph SARDIN - BigSoundBank.com'". O
+               THIRD_PARTY_NOTICES.md (secao 4) tem uma linha pronta para quem quiser atender.
+
+-------------------------------------------------------------------------------
+PARTE 2 - o baque
+-------------------------------------------------------------------------------
+TITULO DO PACOTE: RPG Audio (versao 1.0, 2014)
+PAGINA:        https://kenney.nl/assets/rpg-audio
+ARQUIVO BAIXADO: https://kenney.nl/media/pages/assets/rpg-audio/8e99002d76-1677590336/kenney_rpg-audio.zip
+ARQUIVO USADO: Audio/doorClose_4.ogg (Ogg Vorbis 48 kHz, estereo, 0,60 s)
+AUTOR:         Kenney Vleugels (Kenney.nl)
+LICENCA:       CC0 1.0 Universal (Creative Commons Zero)
+CITACAO DA LICENCA, do arquivo License.txt que vem dentro do .zip, palavra por palavra:
+               "License (Creative Commons Zero, CC0)"
+               "http://creativecommons.org/publicdomain/zero/1.0/"
+               "You may use these assets in personal and commercial projects."
+               "Credit (Kenney or www.kenney.nl) would be nice but is not mandatory."
+               A pagina do pacote mostra, na linha "License" da tabela: "Creative Commons CC0".
+LIDO EM:       16/09/2026
+CREDITO:       nao e obrigatorio (CC0). O proprio License.txt diz que creditar e bem-vindo mas nao
+               obrigatorio.
+
+-------------------------------------------------------------------------------
+PARTE 3 - o grave que cresce
+-------------------------------------------------------------------------------
+ORIGEM:        feito neste projeto, sem nenhuma gravacao: ruido branco (semente 1674) na faixa de 70 a
+               220 Hz, em -40 / -24 / -8 / 0 / 0 / -10 / -20 / -40 dB aos 0 / 0,2 / 0,4 / 0,5 / 0,62 /
+               0,8 / 1,0 / 1,2 s.
+AUTOR:         SHK Solucoes Digitais
+LICENCA:       a mesma do editor-video (veja LICENSE.md), sem terceiros
+
+-------------------------------------------------------------------------------
+COMO O ARQUIVO FOI FEITO (receita, para poder refazer)
+-------------------------------------------------------------------------------
+1. Catraca: 1674.wav de 1,52 s a 2,17 s (uma volta), em mono, tirada a corrente continua (DC),
+   subida de 2 ms e descida de 60 ms, colocada em 0 s.
+2. Baque: doorClose_4.ogg em mono, DC fora, subida de 180 ms em curva ao quadrado e descida de 30
+   ms, colocado em 0,35 s, 4 dB abaixo da catraca.
+3. Grave que cresce, 8 dB abaixo da catraca (as tres partes normalizadas antes de somar).
+4. Corte de graves em 30 Hz e em 45 Hz (Butterworth de 2a ordem cada), comeco 2 ms antes do primeiro
+   tique, total de 1,178 s, subida de 1 ms e descida de 50 ms.
+5. Volume acertado para a janela de 200 ms ficar em -14,0 LUFS com o volume 1.0 do editor.
+6. Gravado em WAV 48 kHz, 16 bits, estereo.
+
+MEDIDAS DO ARQUIVO FINAL: 1,178 s, ponto forte em 0,362 s, pico -2,75 dBFS,
+janela de 200 ms -16,92 LUFS e janela de 3 s -25,50 LUFS no arquivo
+(com o volume 1.0 do editor: -14,00 e -22,58 LUFS).
+NIVEL: janela de 200 ms em -14,0 LUFS com volume 1.0 (marca leve), sem passar de -20,0 na janela de
+3 s.
+
+OBSERVACAO: nenhum arquivo CC0 tinha os tiques e o grave juntos, como o modelo. O desenho e o mesmo:
+tiques agudos no comeco e um grave que cresce ate o meio e some (o centro do som ficou em 2938 Hz
+contra 3291 Hz). O ponto forte cai em 0,362 s, quando o baque entra.
+O som de referencia que serviu de modelo foi usado so para medir (duracao, volume, faixa de
+frequencia, ponto forte). Nenhum pedaco dele foi copiado, cortado, misturado ou entregue.

@@ -1,0 +1,832 @@
+{
+  "whoosh": {
+    "file": "whoosh.wav",
+    "anchor_s": 0.15,
+    "label": "swoosh",
+    "aliases": [
+      "swoosh"
+    ],
+    "description": "passagem rápida de ar: entrada de imagem ou troca de assunto",
+    "sound": "swoosh de ar que sobe e passa (0,85 s)",
+    "source": "Internet Archive, item CC0 \"SSE Library: SWOOSHES\" (USC Cinema / Sunset Editorial Collection), recorte do primeiro swoosh da bobina de fogos",
+    "source_page": "https://archive.org/details/SSE_Library_SWOOSHES",
+    "author": "USC Cinema / Sunset Editorial Collection, publicado por jscott@archive.org",
+    "license": "CC0 1.0 Universal (domínio público)",
+    "license_quote": "metadados do item: \"licenseurl\": \"https://creativecommons.org/publicdomain/zero/1.0/\"",
+    "license_file": "licencas/whoosh.txt",
+    "source_file": "WHOOSH/WHSH-FIREWORKS_Fireworks launching swooshes_CS_USC.wav",
+    "source_start_s": 0.1,
+    "prepared": "corte de graves em 90 Hz (ronco de fita), limpeza leve de chiado, recorte em 0,85 s, subida de 2 ms e descida de 60 ms",
+    "gain_db": -3.53,
+    "level_rule": "janela de 200 ms em -10,0 LUFS com volume 1.0, o mesmo nível do whoosh antigo",
+    "measured": {
+      "duration_s": 0.85,
+      "channels": 2,
+      "peak_dbfs": -6.53,
+      "loudness_200ms_lufs": -12.92,
+      "momentary_max_lufs": -14.7,
+      "short_term_max_lufs": -23.38
+    },
+    "at_volume_1": {
+      "loudness_200ms_lufs": -10.0,
+      "momentary_max_lufs": -11.78,
+      "short_term_max_lufs": -20.46
+    }
+  },
+  "pop": {
+    "file": "pop.wav",
+    "anchor_s": 0.003,
+    "label": "pop",
+    "aliases": [
+      "bolha"
+    ],
+    "description": "pop leve: um texto ou item que aparece",
+    "sound": "pop curto e macio de bolha (0,25 s)",
+    "source": "Kenney.nl, pacote CC0 \"Interface Sounds\"",
+    "source_page": "https://kenney.nl/assets/interface-sounds",
+    "author": "Kenney (Kenney Vleugels, kenney.nl)",
+    "license": "CC0 1.0 Universal (Creative Commons Zero)",
+    "license_quote": "License.txt do pacote: \"License: (Creative Commons Zero, CC0)\" e \"This content is free to use in personal, educational and commercial projects.\"",
+    "license_file": "licencas/pop.txt",
+    "source_file": "kenney_interface-sounds.zip -> Audio/select_006.ogg",
+    "source_start_s": 0.0,
+    "prepared": "recorte em 0,25 s, subida de 2 ms e descida de 90 ms",
+    "gain_db": -4.5,
+    "level_rule": "janela de 200 ms em -14,0 LUFS com volume 1.0 (marca leve, 4 dB abaixo do whoosh)",
+    "measured": {
+      "duration_s": 0.25,
+      "channels": 2,
+      "peak_dbfs": -7.5,
+      "loudness_200ms_lufs": -16.92,
+      "momentary_max_lufs": -19.93,
+      "short_term_max_lufs": -28.68
+    },
+    "at_volume_1": {
+      "loudness_200ms_lufs": -14.0,
+      "momentary_max_lufs": -17.01,
+      "short_term_max_lufs": -25.76
+    }
+  },
+  "click": {
+    "file": "click.wav",
+    "anchor_s": 0.017,
+    "label": "clique",
+    "aliases": [
+      "clique",
+      "obturador",
+      "foto"
+    ],
+    "description": "clique de câmera: flash, print, foto na tela",
+    "sound": "clique seco e brilhante, tipo obturador de câmera (0,3 s)",
+    "source": "Kenney.nl, pacote CC0 \"UI Audio\": o mesmo estalo duas vezes, o segundo 30 ms depois no ganho 0,9 (um obturador são dois estalos)",
+    "source_page": "https://kenney.nl/assets/ui-audio",
+    "author": "Kenney Vleugels (kenney.nl)",
+    "license": "CC0 1.0 Universal (Creative Commons Zero)",
+    "license_quote": "License.txt do pacote: \"License (Creative Commons Zero, CC0)\" e \"You may use these assets in personal and commercial projects.\"",
+    "license_file": "licencas/click.txt",
+    "source_file": "kenney_ui-audio.zip -> Audio/switch3.ogg (usado duas vezes)",
+    "source_start_s": 0.0,
+    "prepared": "somado consigo mesmo com 30 ms de atraso e ganho 0,9, recorte em 0,30 s, subida de 2 ms e descida de 25 ms",
+    "gain_db": 1.66,
+    "level_rule": "janela de 200 ms em -14,0 LUFS com volume 1.0 (marca leve, 4 dB abaixo do whoosh)",
+    "measured": {
+      "duration_s": 0.3,
+      "channels": 2,
+      "peak_dbfs": -1.34,
+      "loudness_200ms_lufs": -16.92,
+      "momentary_max_lufs": -19.93,
+      "short_term_max_lufs": -28.68
+    },
+    "at_volume_1": {
+      "loudness_200ms_lufs": -14.0,
+      "momentary_max_lufs": -17.01,
+      "short_term_max_lufs": -25.76
+    }
+  },
+  "tick": {
+    "file": "sinteticos/tick.wav",
+    "anchor_s": 0.0,
+    "label": "toque",
+    "aliases": [
+      "toque",
+      "madeira"
+    ],
+    "description": "toque seco e curto: item de lista",
+    "sound": "toque seco e curto de madeira (0,07 s)",
+    "source": "sintético, helpers/make_sfx.py (não vem de terceiros)",
+    "source_page": null,
+    "author": "SHK Soluções Digitais (o código deste projeto)",
+    "license": "a mesma do editor-video (LICENSE.md), sem terceiros",
+    "license_quote": null,
+    "license_file": "licencas/tick.txt",
+    "prepared": "sem ajuste: como sai do gerador",
+    "gain_db": 0.0,
+    "level_rule": "sem ajuste: pico em -3 dBFS, como sai do gerador",
+    "measured": {
+      "duration_s": 0.07,
+      "channels": 2,
+      "peak_dbfs": -3.0,
+      "loudness_200ms_lufs": -19.59,
+      "momentary_max_lufs": -22.6,
+      "short_term_max_lufs": -31.36
+    },
+    "at_volume_1": {
+      "loudness_200ms_lufs": -16.67,
+      "momentary_max_lufs": -19.68,
+      "short_term_max_lufs": -28.44
+    }
+  },
+  "rise": {
+    "file": "rise.wav",
+    "anchor_s": 1.228,
+    "label": "subida",
+    "aliases": [
+      "subida"
+    ],
+    "description": "subida que cresce até o ponto forte: chamada",
+    "sound": "subida que cresce, chega no máximo em 1,23 s e segue até 2,6 s",
+    "source": "Wikimedia Commons, \"Phonk Riser (1) Sample.wav\" (CC0). O arquivo original só desce, então o trecho de 7,60 s a 9,05 s foi tocado de trás para frente (isso cresce) e depois de frente para trás (isso desce), para o ponto forte cair dentro do som",
+    "source_page": "https://commons.wikimedia.org/wiki/File:Phonk_Riser_(1)_Sample.wav",
+    "author": "UnKnownrNone (Wikimedia Commons), trabalho próprio",
+    "license": "CC0 1.0 Universal (domínio público)",
+    "license_quote": "dados da página do arquivo: \"LicenseShortName\": \"CC0\", \"UsageTerms\": \"Creative Commons Zero, Public Domain Dedication\"",
+    "license_file": "licencas/rise.txt",
+    "source_file": "Phonk_Riser_(1)_Sample.wav",
+    "source_start_s": 7.6,
+    "prepared": "trecho de 1,45 s invertido + o mesmo trecho normal, corte de graves em 500 Hz e de agudos em 5500 Hz, recorte em 2,60 s, subida de 2 ms e descida de 90 ms",
+    "gain_db": -5.93,
+    "level_rule": "janela de 3 s em -20,0 LUFS com volume 1.0 (som longo: 6 dB abaixo da voz de -14 LUFS)",
+    "measured": {
+      "duration_s": 2.6,
+      "channels": 2,
+      "peak_dbfs": -8.93,
+      "loudness_200ms_lufs": -16.76,
+      "momentary_max_lufs": -17.31,
+      "short_term_max_lufs": -22.92
+    },
+    "at_volume_1": {
+      "loudness_200ms_lufs": -13.84,
+      "momentary_max_lufs": -14.39,
+      "short_term_max_lufs": -20.0
+    }
+  },
+  "cash": {
+    "file": "cash.wav",
+    "anchor_s": 0.07,
+    "label": "caixa registradora",
+    "aliases": [
+      "caixa",
+      "dinheiro",
+      "venda"
+    ],
+    "description": "caixa registradora: venda, pix, preço, oferta",
+    "sound": "caixa registradora: gaveta e sino (ching) logo no começo, com o sino soando até 1,4 s",
+    "source": "BigSoundBank, dois sons CC0 somados: \"Metal drawer #1\" (a gaveta) e \"Counter bell #4\" (o sino) 50 ms depois. Nenhum arquivo CC0 sozinho era uma caixa registradora de verdade",
+    "source_page": "https://bigsoundbank.com/metal-drawers-1-s0792.html + https://bigsoundbank.com/counter-bell-4-s2532.html",
+    "author": "Joseph SARDIN (BigSoundBank.com)",
+    "license": "CC0 (domínio público), nas duas partes",
+    "license_quote": "\"License CC0 (public domain): Free and royalty-free\" na página do som; a página de licenças do site permite \"Use, including for commercial purposes\" e \"Share, copy, distribute and communicate the material by all means and in all formats\"",
+    "license_file": "licencas/cash.txt",
+    "source_file": "0792.wav (gaveta, em 8,00 s) + 2532.wav (sino, em 0,13 s)",
+    "source_start_s": 8.0,
+    "prepared": "gaveta no ganho 0,9 + sino no ganho 1,0 com 50 ms de atraso, limpeza leve do chiado de sala, recorte em 1,40 s, subida de 2 ms e descida de 120 ms",
+    "gain_db": 1.84,
+    "level_rule": "janela de 200 ms em -9,1 LUFS com volume 1.0: o volume aprovado de ouvido num anúncio real (a janela de 3 s fica em -20,7)",
+    "measured": {
+      "duration_s": 1.4,
+      "channels": 2,
+      "peak_dbfs": -1.16,
+      "loudness_200ms_lufs": -12.03,
+      "momentary_max_lufs": -14.91,
+      "short_term_max_lufs": -23.58
+    },
+    "at_volume_1": {
+      "loudness_200ms_lufs": -9.11,
+      "momentary_max_lufs": -11.99,
+      "short_term_max_lufs": -20.66
+    }
+  },
+  "coin": {
+    "file": "coin.wav",
+    "anchor_s": 0.02,
+    "label": "moeda",
+    "aliases": [
+      "moeda"
+    ],
+    "description": "moeda tilintando: desconto, bônus, \"de graça\"",
+    "sound": "moeda caindo num copo e tilintando (0,7 s)",
+    "source": "BigSoundBank, som CC0 \"Coin in cup #1\"",
+    "source_page": "https://bigsoundbank.com/coin-in-cup-1-s0339.html",
+    "author": "DavidGreck, publicado por BigSoundBank.com",
+    "license": "CC0 (domínio público)",
+    "license_quote": "\"License CC0 (public domain): Free and royalty-free\" na página do som; a página de licenças do site permite \"Use, including for commercial purposes\" e \"Share, copy, distribute and communicate the material by all means and in all formats\"",
+    "license_file": "licencas/coin.txt",
+    "source_file": "0339.wav",
+    "source_start_s": 0.0,
+    "prepared": "prateleira de -6 dB acima de 5 kHz (moeda de verdade soa mais brilhante), recorte em 0,70 s, subida de 2 ms e descida de 60 ms",
+    "gain_db": -1.53,
+    "level_rule": "janela de 200 ms em -12,0 LUFS com volume 1.0 (detalhe leve, 3 dB abaixo da caixa)",
+    "measured": {
+      "duration_s": 0.7,
+      "channels": 2,
+      "peak_dbfs": -4.53,
+      "loudness_200ms_lufs": -14.92,
+      "momentary_max_lufs": -16.88,
+      "short_term_max_lufs": -25.13
+    },
+    "at_volume_1": {
+      "loudness_200ms_lufs": -12.0,
+      "momentary_max_lufs": -13.96,
+      "short_term_max_lufs": -22.21
+    }
+  },
+  "notification": {
+    "file": "notification.wav",
+    "anchor_s": 0.008,
+    "label": "notificação",
+    "aliases": [
+      "notificacao",
+      "ding",
+      "mensagem"
+    ],
+    "description": "ding curto e brilhante de notificação de celular: venda que caiu, mensagem, pix recebido",
+    "sound": "ding de vidro curto e brilhante, que soa e some (1,2 s)",
+    "source": "BigSoundBank, som CC0 \"clinking of empty glass (Toast)\": uma batida num copo vazio, afinada 2 semitons acima. É um copo de verdade, não é o som de nenhum celular",
+    "source_page": "https://bigsoundbank.com/clinking-of-empty-glass-toast-s0471.html",
+    "author": "Joseph SARDIN (BigSoundBank.com)",
+    "license": "CC0 (domínio público)",
+    "license_quote": "\"License CC0 (public domain): Free and royalty-free\" na página do som; a página de licenças do site permite \"Use, including for commercial purposes\" e \"Share, copy, distribute and communicate the material by all means and in all formats\"",
+    "license_file": "licencas/notification.txt",
+    "source_file": "0471.wav",
+    "source_start_s": 0.472,
+    "prepared": "corte de graves em 300 Hz, 2 semitons acima (1668 -> 1872 Hz), prateleira de -12 dB acima de 7 kHz, recorte em 1,20 s, subida de 1 ms e descida de 450 ms",
+    "gain_db": -9.32,
+    "level_rule": "janela de 200 ms em -14,0 LUFS com volume 1.0 (marca leve), sem passar de -20,0 na janela de 3 s",
+    "measured": {
+      "duration_s": 1.2,
+      "channels": 2,
+      "peak_dbfs": -12.32,
+      "loudness_200ms_lufs": -16.92,
+      "momentary_max_lufs": -18.52,
+      "short_term_max_lufs": -26.62
+    },
+    "at_volume_1": {
+      "loudness_200ms_lufs": -14.0,
+      "momentary_max_lufs": -15.6,
+      "short_term_max_lufs": -23.7
+    }
+  },
+  "success": {
+    "file": "success.wav",
+    "anchor_s": 0.023,
+    "label": "sucesso",
+    "aliases": [
+      "sucesso",
+      "acerto",
+      "concluido"
+    ],
+    "description": "acorde que sobe e soa: deu certo, meta batida, tarefa concluída",
+    "sound": "três notas de steel drum subindo e o acorde soando (0,93 s)",
+    "source": "Kenney.nl, pacote CC0 \"Music Jingles\" (jingles_STEEL00)",
+    "source_page": "https://kenney.nl/assets/music-jingles",
+    "author": "Kenney Vleugels (kenney.nl)",
+    "license": "CC0 1.0 Universal (Creative Commons Zero)",
+    "license_quote": "License.txt do pacote: \"License (Creative Commons Zero, CC0)\" e \"You may use these assets in personal and commercial projects.\"",
+    "license_file": "licencas/success.txt",
+    "source_file": "kenney_music-jingles.zip -> Audio/Steel jingles/jingles_STEEL00.ogg",
+    "source_start_s": 0.003,
+    "prepared": "o jingle inteiro (ele mesmo termina em -42 dB), subida de 2 ms e descida de 60 ms",
+    "gain_db": -6.17,
+    "level_rule": "janela de 200 ms em -14,0 LUFS com volume 1.0 (marca leve), sem passar de -20,0 na janela de 3 s",
+    "measured": {
+      "duration_s": 0.929,
+      "channels": 2,
+      "peak_dbfs": -9.17,
+      "loudness_200ms_lufs": -16.92,
+      "momentary_max_lufs": -19.05,
+      "short_term_max_lufs": -27.71
+    },
+    "at_volume_1": {
+      "loudness_200ms_lufs": -14.0,
+      "momentary_max_lufs": -16.13,
+      "short_term_max_lufs": -24.79
+    }
+  },
+  "error": {
+    "file": "sinteticos/error.wav",
+    "anchor_s": 0.188,
+    "label": "erro",
+    "aliases": [
+      "erro",
+      "negado"
+    ],
+    "description": "buzina de \"errado\": \"o erro que...\", o que não fazer, resposta errada",
+    "sound": "buzina de erro: uma nota curta e outra uma quarta abaixo, mais longa (0,66 s)",
+    "source": "sintético, helpers/make_sfx.py, função error() (não vem de terceiros)",
+    "source_page": null,
+    "author": "SHK Soluções Digitais (o código deste projeto)",
+    "license": "a mesma do editor-video (LICENSE.md), sem terceiros",
+    "license_quote": null,
+    "license_file": "licencas/error.txt",
+    "prepared": "gerado por código com semente fixa, já no nível do kit (o gerador acerta o volume)",
+    "gain_db": 0.0,
+    "level_rule": "acertado pelo gerador: janela de 200 ms em -14,0 LUFS com volume 1.0, sem passar de -20,0 na janela de 3 s",
+    "measured": {
+      "duration_s": 0.66,
+      "channels": 2,
+      "peak_dbfs": -8.81,
+      "loudness_200ms_lufs": -16.92,
+      "momentary_max_lufs": -17.94,
+      "short_term_max_lufs": -26.59
+    },
+    "at_volume_1": {
+      "loudness_200ms_lufs": -14.0,
+      "momentary_max_lufs": -15.02,
+      "short_term_max_lufs": -23.67
+    }
+  },
+  "count": {
+    "file": "count.wav",
+    "anchor_s": 0.0,
+    "label": "contagem",
+    "aliases": [
+      "contagem",
+      "contador",
+      "numeros"
+    ],
+    "description": "tique-tique rápido e agudo de contador: número subindo na tela, placar",
+    "sound": "14 bipes agudos (12 kHz) a cada 47 ms (0,64 s)",
+    "source": "OpenGameArt, pacote CC0 \"Hi-Tech Button Sound Pack I (Non Themed)\": o começo de um bipe, repetido 14 vezes",
+    "source_page": "https://opengameart.org/content/hi-tech-button-sound-pack-i-non-themed",
+    "author": "Circlerun (OpenGameArt)",
+    "license": "CC0 1.0 Universal (domínio público)",
+    "license_quote": "campo \"License(s)\" da página: \"CC0\", com link para http://creativecommons.org/publicdomain/zero/1.0/",
+    "license_file": "licencas/count.txt",
+    "source_file": "SFX_0.zip -> SFX.rar -> Button Sound 9.wav",
+    "source_start_s": 0.035,
+    "prepared": "primeiros 28 ms do bipe, corte de agudos em 14 kHz, repetido 14 vezes a cada 47 ms com ganhos 1,0 / 0,82 / 0,90 / 0,78, descida de 20 ms no fim",
+    "gain_db": -8.18,
+    "level_rule": "janela de 200 ms em -14,0 LUFS com volume 1.0 (marca leve), sem passar de -20,0 na janela de 3 s",
+    "measured": {
+      "duration_s": 0.643,
+      "channels": 2,
+      "peak_dbfs": -11.18,
+      "loudness_200ms_lufs": -16.92,
+      "momentary_max_lufs": -17.31,
+      "short_term_max_lufs": -24.3
+    },
+    "at_volume_1": {
+      "loudness_200ms_lufs": -14.0,
+      "momentary_max_lufs": -14.39,
+      "short_term_max_lufs": -21.38
+    }
+  },
+  "keyboard": {
+    "file": "keyboard.wav",
+    "anchor_s": 0.111,
+    "label": "teclado",
+    "aliases": [
+      "teclado",
+      "digitando",
+      "digitacao"
+    ],
+    "description": "digitação rápida: alguém escrevendo, mensagem, pesquisa, código",
+    "sound": "rajada de digitação num teclado de computador (1,5 s)",
+    "source": "BigSoundBank, som CC0 \"Computer Keyboard\" (gravação de estúdio)",
+    "source_page": "https://bigsoundbank.com/computer-keyboard-s0229.html",
+    "author": "Joseph SARDIN (BigSoundBank.com)",
+    "license": "CC0 (domínio público)",
+    "license_quote": "\"License CC0 (public domain): Free and royalty-free\" na página do som; a página de licenças do site permite \"Use, including for commercial purposes\" e \"Share, copy, distribute and communicate the material by all means and in all formats\"",
+    "license_file": "licencas/keyboard.txt",
+    "source_file": "0229.wav",
+    "source_start_s": 0.7,
+    "prepared": "corte de graves em 350 Hz, +5 dB em 2 kHz e -3 dB em 4 kHz, recorte em 1,50 s, subida de 2 ms e descida de 80 ms",
+    "gain_db": 1.25,
+    "level_rule": "janela de 200 ms em -14,0 LUFS com volume 1.0 (marca leve), sem passar de -20,0 na janela de 3 s",
+    "measured": {
+      "duration_s": 1.5,
+      "channels": 2,
+      "peak_dbfs": -1.75,
+      "loudness_200ms_lufs": -16.93,
+      "momentary_max_lufs": -18.56,
+      "short_term_max_lufs": -23.67
+    },
+    "at_volume_1": {
+      "loudness_200ms_lufs": -14.01,
+      "momentary_max_lufs": -15.64,
+      "short_term_max_lufs": -20.75
+    }
+  },
+  "snap": {
+    "file": "snap.wav",
+    "anchor_s": 0.005,
+    "label": "estalo de dedo",
+    "aliases": [
+      "estalo",
+      "estalar"
+    ],
+    "description": "estalo de dedo: \"simples assim\", virada, algo que aparece do nada",
+    "sound": "estalo de dedo seco com uma cauda curta de sala (0,97 s)",
+    "source": "OpenGameArt, som CC0 \"Snap of the fingers sounds\" (snap 4), com uma cauda de sala feita pelo código deste projeto",
+    "source_page": "https://opengameart.org/content/snap-of-the-fingers-sounds",
+    "author": "Vinrax (OpenGameArt); a cauda de sala: SHK Soluções Digitais",
+    "license": "CC0 1.0 Universal (domínio público); a cauda é do próprio projeto",
+    "license_quote": "campo \"License(s)\" da página: \"CC0\", com link para http://creativecommons.org/publicdomain/zero/1.0/",
+    "license_file": "licencas/snap.txt",
+    "source_file": "snap_of_the_fingers4.wav",
+    "source_start_s": 0.013,
+    "prepared": "estalo seco com descida de 15 ms, somado a uma cauda de sala sintética (ruído com queda de 0,17 s, faixa de 500 a 7000 Hz, reforço em 2,3 kHz) 9 dB abaixo, recorte em 1,0 s, descida de 250 ms",
+    "gain_db": 1.07,
+    "level_rule": "janela de 200 ms em -14,0 LUFS com volume 1.0 (marca leve), sem passar de -20,0 na janela de 3 s",
+    "measured": {
+      "duration_s": 0.97,
+      "channels": 2,
+      "peak_dbfs": -1.93,
+      "loudness_200ms_lufs": -16.93,
+      "momentary_max_lufs": -19.61,
+      "short_term_max_lufs": -28.32
+    },
+    "at_volume_1": {
+      "loudness_200ms_lufs": -14.01,
+      "momentary_max_lufs": -16.69,
+      "short_term_max_lufs": -25.4
+    }
+  },
+  "mouse_click": {
+    "file": "mouse_click.wav",
+    "anchor_s": 0.0,
+    "label": "clique de mouse",
+    "aliases": [
+      "mouse",
+      "clique_de_mouse"
+    ],
+    "description": "clique de mouse (apertar e soltar): botão na tela, \"é só clicar\", compra no site",
+    "sound": "clique de mouse de verdade: aperta e solta, 0,1 s entre os dois (0,24 s)",
+    "source": "BigSoundBank, som CC0 \"Raspberry Mouse, Single Click\" (gravação de estúdio)",
+    "source_page": "https://bigsoundbank.com/raspberry-mouse-single-click-s1735.html",
+    "author": "Joseph SARDIN (BigSoundBank.com)",
+    "license": "CC0 (domínio público)",
+    "license_quote": "\"License CC0 (public domain): Free and royalty-free\" na página do som; a página de licenças do site permite \"Use, including for commercial purposes\" e \"Share, copy, distribute and communicate the material by all means and in all formats\"",
+    "license_file": "licencas/mouse_click.txt",
+    "source_file": "1735.wav",
+    "source_start_s": 0.123,
+    "prepared": "corte de graves em 60 Hz, reforço em 700 Hz, 1,8 kHz e 3,8 kHz, prateleira de -6 dB acima de 9 kHz (a gravação é muito aguda), recorte em 0,24 s, descida de 40 ms",
+    "gain_db": 1.8,
+    "level_rule": "pico no teto de -1,2 dBFS: um clique seco não chega em -14 LUFS na janela de 200 ms sem estourar, então fica em -16,9 com volume 1.0 (perto do tick, -16,7)",
+    "measured": {
+      "duration_s": 0.24,
+      "channels": 2,
+      "peak_dbfs": -1.2,
+      "loudness_200ms_lufs": -19.79,
+      "momentary_max_lufs": -22.8,
+      "short_term_max_lufs": -31.55
+    },
+    "at_volume_1": {
+      "loudness_200ms_lufs": -16.87,
+      "momentary_max_lufs": -19.88,
+      "short_term_max_lufs": -28.63
+    }
+  },
+  "bass_drop": {
+    "file": "sinteticos/bass_drop.wav",
+    "anchor_s": 0.016,
+    "label": "grave",
+    "aliases": [
+      "grave",
+      "boom"
+    ],
+    "description": "grave forte que cai: revelação grande, número importante, antes e depois",
+    "sound": "grave que cai: tom de 150 Hz descendo até 26 Hz, com um estalo leve (1,05 s)",
+    "source": "sintético, helpers/make_sfx.py, função bass_drop() (não vem de terceiros)",
+    "source_page": null,
+    "author": "SHK Soluções Digitais (o código deste projeto)",
+    "license": "a mesma do editor-video (LICENSE.md), sem terceiros",
+    "license_quote": null,
+    "license_file": "licencas/bass_drop.txt",
+    "prepared": "gerado por código com semente fixa, já no nível do kit (o gerador acerta o volume)",
+    "gain_db": 0.0,
+    "level_rule": "acertado pelo gerador: janela de 200 ms em -10,0 LUFS com volume 1.0, sem passar de -20,0 na janela de 3 s",
+    "measured": {
+      "duration_s": 1.05,
+      "channels": 2,
+      "peak_dbfs": -8.58,
+      "loudness_200ms_lufs": -12.92,
+      "momentary_max_lufs": -15.5,
+      "short_term_max_lufs": -24.13
+    },
+    "at_volume_1": {
+      "loudness_200ms_lufs": -10.0,
+      "momentary_max_lufs": -12.58,
+      "short_term_max_lufs": -21.21
+    }
+  },
+  "metal_hit": {
+    "file": "metal_hit.wav",
+    "anchor_s": 0.164,
+    "label": "impacto metálico",
+    "aliases": [
+      "impacto_metalico",
+      "impacto",
+      "metal"
+    ],
+    "description": "pancada de metal com grave: frase de impacto, título forte, \"atenção\"",
+    "sound": "batida numa bigorna sobre um grave que cresce antes e segura depois (1,45 s)",
+    "source": "BigSoundBank, som CC0 \"Anvil #2\" (a batida de metal), com um grave feito pelo código deste projeto",
+    "source_page": "https://bigsoundbank.com/anvil-2-s3590.html",
+    "author": "Pablo BERGEL, publicado pela BigSoundBank.com; o grave: SHK Soluções Digitais",
+    "license": "CC0 (domínio público); o grave é do próprio projeto",
+    "license_quote": "\"License CC0 (public domain): Free and royalty-free\" na página do som; a página de licenças do site permite \"Use, including for commercial purposes\" e \"Share, copy, distribute and communicate the material by all means and in all formats\"",
+    "license_file": "licencas/metal_hit.txt",
+    "source_file": "3590.wav",
+    "source_start_s": 0.161,
+    "prepared": "primeira batida da bigorna com corte de graves em 200 Hz, recorte em 1,02 s e descida de 300 ms, em 0,17 s e 2 dB abaixo do grave; grave sintético de 48 para 32 Hz que cresce até a batida; total 1,45 s, descida de 120 ms",
+    "gain_db": -3.3,
+    "level_rule": "janela de 3 s em -20,0 LUFS com volume 1.0, o teto dos sons longos (com -10 LUFS na janela de 200 ms a janela de 3 s passaria do teto; a de 200 ms fica em -10,8)",
+    "measured": {
+      "duration_s": 1.45,
+      "channels": 2,
+      "peak_dbfs": -6.3,
+      "loudness_200ms_lufs": -13.74,
+      "momentary_max_lufs": -15.19,
+      "short_term_max_lufs": -22.92
+    },
+    "at_volume_1": {
+      "loudness_200ms_lufs": -10.82,
+      "momentary_max_lufs": -12.27,
+      "short_term_max_lufs": -20.0
+    }
+  },
+  "synth_hit": {
+    "file": "sinteticos/synth_hit.wav",
+    "anchor_s": 0.343,
+    "label": "batida sintética",
+    "aliases": [
+      "batida_sintetica",
+      "batida",
+      "808"
+    ],
+    "description": "batida eletrônica com grave: entrada de título, corte seco, virada",
+    "sound": "zap que desce por 0,33 s e cai num grave 808 que desliza (1,5 s)",
+    "source": "sintético, helpers/make_sfx.py, função synth_hit() (não vem de terceiros)",
+    "source_page": null,
+    "author": "SHK Soluções Digitais (o código deste projeto)",
+    "license": "a mesma do editor-video (LICENSE.md), sem terceiros",
+    "license_quote": null,
+    "license_file": "licencas/synth_hit.txt",
+    "prepared": "gerado por código com semente fixa, já no nível do kit (o gerador acerta o volume)",
+    "gain_db": 0.0,
+    "level_rule": "acertado pelo gerador: janela de 3 s em -20,0 LUFS com volume 1.0, o teto dos sons longos (com os -10,0 LUFS da janela de 200 ms a janela de 3 s passaria do teto)",
+    "measured": {
+      "duration_s": 1.5,
+      "channels": 2,
+      "peak_dbfs": -13.93,
+      "loudness_200ms_lufs": -14.73,
+      "momentary_max_lufs": -15.44,
+      "short_term_max_lufs": -22.92
+    },
+    "at_volume_1": {
+      "loudness_200ms_lufs": -11.81,
+      "momentary_max_lufs": -12.52,
+      "short_term_max_lufs": -20.0
+    }
+  },
+  "flash": {
+    "file": "sinteticos/flash.wav",
+    "anchor_s": 0.275,
+    "label": "flash",
+    "aliases": [
+      "clarao",
+      "brilho"
+    ],
+    "description": "clarão de transição: troca de cena, antes e depois, revelação",
+    "sound": "ar que sobe, estouro brilhante com baque grave, brilho que apaga e um grave curto (1,4 s)",
+    "source": "sintético, helpers/make_sfx.py, função flash() (não vem de terceiros)",
+    "source_page": null,
+    "author": "SHK Soluções Digitais (o código deste projeto)",
+    "license": "a mesma do editor-video (LICENSE.md), sem terceiros",
+    "license_quote": null,
+    "license_file": "licencas/flash.txt",
+    "prepared": "gerado por código com semente fixa, já no nível do kit (o gerador acerta o volume)",
+    "gain_db": 0.0,
+    "level_rule": "acertado pelo gerador: janela de 200 ms em -10,0 LUFS com volume 1.0, sem passar de -20,0 na janela de 3 s",
+    "measured": {
+      "duration_s": 1.4,
+      "channels": 2,
+      "peak_dbfs": -7.18,
+      "loudness_200ms_lufs": -12.93,
+      "momentary_max_lufs": -15.27,
+      "short_term_max_lufs": -23.87
+    },
+    "at_volume_1": {
+      "loudness_200ms_lufs": -10.01,
+      "momentary_max_lufs": -12.35,
+      "short_term_max_lufs": -20.95
+    }
+  },
+  "charge": {
+    "file": "sinteticos/charge.wav",
+    "anchor_s": 0.003,
+    "label": "carga",
+    "aliases": [
+      "carga",
+      "carregando",
+      "energia"
+    ],
+    "description": "energia carregando: \"prepare-se\", antes de mostrar um resultado",
+    "sound": "estalo elétrico e um apito que sobe de 3,8 para 10 kHz e vai sumindo (2,4 s)",
+    "source": "sintético, helpers/make_sfx.py, função charge() (não vem de terceiros)",
+    "source_page": null,
+    "author": "SHK Soluções Digitais (o código deste projeto)",
+    "license": "a mesma do editor-video (LICENSE.md), sem terceiros",
+    "license_quote": null,
+    "license_file": "licencas/charge.txt",
+    "prepared": "gerado por código com semente fixa, já no nível do kit (o gerador acerta o volume)",
+    "gain_db": 0.0,
+    "level_rule": "acertado pelo gerador: janela de 3 s em -20,0 LUFS com volume 1.0 (som longo: 6 dB abaixo da voz de -14 LUFS)",
+    "measured": {
+      "duration_s": 2.4,
+      "channels": 2,
+      "peak_dbfs": -3.98,
+      "loudness_200ms_lufs": -14.06,
+      "momentary_max_lufs": -15.91,
+      "short_term_max_lufs": -22.92
+    },
+    "at_volume_1": {
+      "loudness_200ms_lufs": -11.14,
+      "momentary_max_lufs": -12.99,
+      "short_term_max_lufs": -20.0
+    }
+  },
+  "metal_riser": {
+    "file": "metal_riser.wav",
+    "anchor_s": 1.654,
+    "label": "subida metálica",
+    "aliases": [
+      "subida_metalica",
+      "tensao"
+    ],
+    "description": "prato de trás para frente que cresce e para seco: suspense antes de uma revelação",
+    "sound": "prato de bateria tocado de trás para frente, com grave crescendo junto, para seco no ponto forte (1,9 s)",
+    "source": "BigSoundBank, som CC0 \"Cymbale 16\\\" #3\" tocado de trás para frente, com um grave feito pelo código deste projeto",
+    "source_page": "https://bigsoundbank.com/cymbale-16-3-s2313.html",
+    "author": "Joseph SARDIN (BigSoundBank.com); o grave: SHK Soluções Digitais",
+    "license": "CC0 (domínio público); o grave é do próprio projeto",
+    "license_quote": "\"License CC0 (public domain): Free and royalty-free\" na página do som; a página de licenças do site permite \"Use, including for commercial purposes\" e \"Share, copy, distribute and communicate the material by all means and in all formats\"",
+    "license_file": "licencas/metal_riser.txt",
+    "source_file": "2313.wav",
+    "source_start_s": 0.017,
+    "prepared": "primeiros 1,90 s da batida com corte de graves em 40 Hz, de trás para frente, subida de 0,35 s; grave sintético (55 para 45 Hz e ruído de 30 a 120 Hz) crescendo até o fim, 7 dB abaixo; descida de 8 ms",
+    "gain_db": -4.24,
+    "level_rule": "janela de 3 s em -20,0 LUFS com volume 1.0 (som longo: 6 dB abaixo da voz de -14 LUFS)",
+    "measured": {
+      "duration_s": 1.9,
+      "channels": 2,
+      "peak_dbfs": -7.24,
+      "loudness_200ms_lufs": -14.86,
+      "momentary_max_lufs": -15.9,
+      "short_term_max_lufs": -22.92
+    },
+    "at_volume_1": {
+      "loudness_200ms_lufs": -11.94,
+      "momentary_max_lufs": -12.98,
+      "short_term_max_lufs": -20.0
+    }
+  },
+  "wind": {
+    "file": "sinteticos/wind.wav",
+    "anchor_s": 0.362,
+    "label": "vento",
+    "aliases": [
+      "vento",
+      "ar"
+    ],
+    "description": "vento suave: passagem de tempo, troca de lugar, respiro entre partes",
+    "sound": "vento grave que cresce e passa, com um sopro de ar no topo (1,3 s)",
+    "source": "sintético, helpers/make_sfx.py, função wind() (não vem de terceiros)",
+    "source_page": null,
+    "author": "SHK Soluções Digitais (o código deste projeto)",
+    "license": "a mesma do editor-video (LICENSE.md), sem terceiros",
+    "license_quote": null,
+    "license_file": "licencas/wind.txt",
+    "prepared": "gerado por código com semente fixa, já no nível do kit (o gerador acerta o volume)",
+    "gain_db": 0.0,
+    "level_rule": "acertado pelo gerador: janela de 200 ms em -12,0 LUFS com volume 1.0, sem passar de -20,0 na janela de 3 s",
+    "measured": {
+      "duration_s": 1.3,
+      "channels": 2,
+      "peak_dbfs": -5.84,
+      "loudness_200ms_lufs": -14.93,
+      "momentary_max_lufs": -17.22,
+      "short_term_max_lufs": -25.78
+    },
+    "at_volume_1": {
+      "loudness_200ms_lufs": -12.01,
+      "momentary_max_lufs": -14.3,
+      "short_term_max_lufs": -22.86
+    }
+  },
+  "rewind": {
+    "file": "sinteticos/rewind.wav",
+    "anchor_s": 1.148,
+    "label": "rebobinar",
+    "aliases": [
+      "rebobinando",
+      "voltar_no_tempo",
+      "fita"
+    ],
+    "description": "fita voltando: \"voltando no tempo\", \"lá atrás\", antes e depois",
+    "sound": "fita rebobinando: som embolado que acelera, sobe de tom e para de repente (1,5 s)",
+    "source": "sintético, helpers/make_sfx.py, função rewind() (não vem de terceiros)",
+    "source_page": null,
+    "author": "SHK Soluções Digitais (o código deste projeto)",
+    "license": "a mesma do editor-video (LICENSE.md), sem terceiros",
+    "license_quote": null,
+    "license_file": "licencas/rewind.txt",
+    "prepared": "gerado por código com semente fixa, já no nível do kit (o gerador acerta o volume)",
+    "gain_db": 0.0,
+    "level_rule": "acertado pelo gerador: janela de 3 s em -20,0 LUFS com volume 1.0 (som longo: 6 dB abaixo da voz de -14 LUFS)",
+    "measured": {
+      "duration_s": 1.5,
+      "channels": 2,
+      "peak_dbfs": -8.52,
+      "loudness_200ms_lufs": -15.41,
+      "momentary_max_lufs": -16.45,
+      "short_term_max_lufs": -22.92
+    },
+    "at_volume_1": {
+      "loudness_200ms_lufs": -12.49,
+      "momentary_max_lufs": -13.53,
+      "short_term_max_lufs": -20.0
+    }
+  },
+  "gears": {
+    "file": "gears.wav",
+    "anchor_s": 0.362,
+    "label": "engrenagens",
+    "aliases": [
+      "engrenagem",
+      "mecanismo",
+      "relogio"
+    ],
+    "description": "mecanismo girando: processo, método, sistema funcionando, tempo passando",
+    "sound": "catraca de corda girando e um baque grave que cresce no meio (1,18 s)",
+    "source": "BigSoundBank, som CC0 \"Winder #1\" (a catraca) + Kenney.nl, pacote CC0 \"RPG Audio\" (doorClose_4, o baque), com um grave feito pelo código deste projeto",
+    "source_page": "https://bigsoundbank.com/winder-1-s1674.html + https://kenney.nl/assets/rpg-audio",
+    "author": "Joseph SARDIN (BigSoundBank.com) e Kenney Vleugels (kenney.nl); o grave: SHK Soluções Digitais",
+    "license": "CC0 (domínio público), nas duas gravações; o grave é do próprio projeto",
+    "license_quote": "BigSoundBank: \"License CC0 (public domain): Free and royalty-free\"; Kenney, License.txt do pacote: \"License (Creative Commons Zero, CC0)\"",
+    "license_file": "licencas/gears.txt",
+    "source_file": "1674.wav (de 1,52 s a 2,17 s) + kenney_rpg-audio.zip -> Audio/doorClose_4.ogg",
+    "source_start_s": 1.52,
+    "prepared": "catraca em 0 s; baque em 0,35 s, 4 dB abaixo, com subida de 180 ms; grave sintético (ruído de 70 a 220 Hz) que cresce até 0,5 s e some em 1,2 s, 8 dB abaixo; corte de graves em 30 e 45 Hz; total 1,18 s, descida de 50 ms",
+    "gain_db": 0.25,
+    "level_rule": "janela de 200 ms em -14,0 LUFS com volume 1.0 (marca leve), sem passar de -20,0 na janela de 3 s",
+    "measured": {
+      "duration_s": 1.178,
+      "channels": 2,
+      "peak_dbfs": -2.75,
+      "loudness_200ms_lufs": -16.92,
+      "momentary_max_lufs": -18.34,
+      "short_term_max_lufs": -25.5
+    },
+    "at_volume_1": {
+      "loudness_200ms_lufs": -14.0,
+      "momentary_max_lufs": -15.42,
+      "short_term_max_lufs": -22.58
+    }
+  },
+  "data": {
+    "file": "sinteticos/data.wav",
+    "anchor_s": 0.025,
+    "label": "dados",
+    "aliases": [
+      "processando",
+      "computador",
+      "bipes"
+    ],
+    "description": "computador processando: dados, inteligência artificial, sistema trabalhando",
+    "sound": "bipes agudos e rápidos (8 a 14,5 kHz), um pouco para cada lado (2 s)",
+    "source": "sintético, helpers/make_sfx.py, função data() (não vem de terceiros)",
+    "source_page": null,
+    "author": "SHK Soluções Digitais (o código deste projeto)",
+    "license": "a mesma do editor-video (LICENSE.md), sem terceiros",
+    "license_quote": null,
+    "license_file": "licencas/data.txt",
+    "prepared": "gerado por código com semente fixa, já no nível do kit (o gerador acerta o volume)",
+    "gain_db": 0.0,
+    "level_rule": "acertado pelo gerador: janela de 3 s em -20,0 LUFS com volume 1.0 (som longo: 6 dB abaixo da voz de -14 LUFS)",
+    "measured": {
+      "duration_s": 2.0,
+      "channels": 2,
+      "peak_dbfs": -16.02,
+      "loudness_200ms_lufs": -18.89,
+      "momentary_max_lufs": -19.72,
+      "short_term_max_lufs": -22.92
+    },
+    "at_volume_1": {
+      "loudness_200ms_lufs": -15.97,
+      "momentary_max_lufs": -16.8,
+      "short_term_max_lufs": -20.0
+    }
+  }
+}

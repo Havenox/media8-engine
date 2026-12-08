@@ -1,0 +1,31 @@
+EFEITO: charge  (arquivo assets/sfx/sinteticos/charge.wav)
+NOMES EM PORTUGUES: carga (carga, carregando, energia)
+SOM: carga de energia: estalo eletrico e um apito que sobe
+
+ORIGEM:        nao vem de terceiros. O arquivo e gerado pelo proprio codigo do editor-video, em
+               helpers/make_sfx.py (funcao charge()), so com numpy e com semente fixa, entao rodar de
+               novo da exatamente os mesmos bytes. Nenhuma gravacao entra nele.
+COMO REFAZER:  uv run python helpers/make_sfx.py --only charge
+AUTOR:         SHK Solucoes Digitais (o codigo deste projeto)
+LICENCA:       a mesma do editor-video (veja LICENSE.md). Nao existe licenca de terceiros aqui,
+               nao existe nada a creditar e nao existe restricao de redistribuicao.
+CREDITO:       nao se aplica
+
+-------------------------------------------------------------------------------
+COMO O SOM E FEITO
+-------------------------------------------------------------------------------
+estalo de ruido de 800 a 7000 Hz com queda de 80 ms; apito que sobe de 3,8 para 10 kHz em 2,4 s, com
+o 2o e o 3o harmonicos, caindo com constante de 1,1 s; 2,4 s.
+O volume sai acertado pelo proprio gerador (helpers/make_sfx.py, KIT_LEVELS e kit_gain_db).
+
+MEDIDAS DO ARQUIVO FINAL: 2,400 s, ponto forte em 0,003 s, pico -3,98 dBFS,
+janela de 200 ms -14,06 LUFS e janela de 3 s -22,92 LUFS no arquivo
+(com o volume 1.0 do editor: -11,14 e -20,00 LUFS).
+NIVEL: acertado pelo gerador: janela de 3 s em -20,0 LUFS com volume 1.0 (som longo: 6 dB abaixo da
+voz de -14 LUFS).
+
+OBSERVACAO: Mesmo desenho do modelo (estalo no comeco e apito agudo que sobe e some). Centro do som
+em 6671 Hz contra 7083 Hz. O modelo tem um chiado de fundo que este nao tem. O ponto forte e o
+estalo, logo no comeco.
+O som de referencia que serviu de modelo foi usado so para medir (duracao, volume, faixa de
+frequencia, ponto forte). Nenhum pedaco dele foi copiado, cortado, misturado ou entregue.

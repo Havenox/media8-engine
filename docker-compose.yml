@@ -1,0 +1,42 @@
+services:
+  media8-engine:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: m8-media8-engine:cuda12.8
+    container_name: media8-engine
+    restart: unless-stopped
+    ipc: host
+    ports:
+      - "0.0.0.0:${PORT:-8780}:8780"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    env_file:
+      - .env
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=compute,video,utility
+      - PYTHONPATH=/app/src:/app/vendor_helpers
+      - JOBS_DIR=/data/jobs
+      - STATE_DIR=/data/state
+      - M8_STUDIO_DATA=/data/m8studio
+    volumes:
+      - ./src:/app/src:ro
+      - ./tests:/app/tests:ro
+      - ./vendor_helpers:/app/vendor_helpers:ro
+      - ./data/jobs:/data/jobs
+      - ./data/state:/data/state
+      - ${M8_STUDIO_DATA_HOST:-D:/M8StudioData}:/data/m8studio
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8780/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s

@@ -1,0 +1,9 @@
+.env
+data/jobs/*
+!data/jobs/.gitkeep
+data/state/*
+!data/state/.gitkeep
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/

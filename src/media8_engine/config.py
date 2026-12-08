@@ -1,0 +1,66 @@
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    port: int = 8780
+    api_key: str = ""
+
+    media8_use_nvenc: bool = True
+    gpu_lock_default_ttl_sec: int = 1800
+
+    # Serviços satélites
+    bgr_url: str = "http://host.docker.internal:8765"
+    bgr_api_key: str = ""
+    whisperx_url: str = "http://host.docker.internal:8770"
+    whisperx_api_key: str = ""
+    rea_video_url: str = "http://host.docker.internal:8785"
+    rea_video_api_key: str = ""
+    hf_studio_url: str = "http://localhost:3010"
+    hf_renderer_url: str = "http://host.docker.internal:9847"
+    hf_renderer_token: str = ""
+
+    # Diretórios internos
+    m8_studio_data: Path = Path("/data/m8studio")
+    jobs_dir: Path = Path("/data/jobs")
+    state_dir: Path = Path("/data/state")
+    vendor_helpers_dir: Path = Path("/app/vendor_helpers")
+
+    # Storage Tiering backend agnóstico ("local-ssd" ou "s3": RustFS / AWS S3 / R2 / B2)
+    storage_backend: str = "local-ssd"
+    s3_endpoint: str = ""
+    s3_region: str = "us-east-1"
+    s3_force_path_style: bool = True
+    s3_access_key: str = ""
+    s3_secret_key: str = ""
+    s3_bucket_warm: str = "m8studio-warm"
+    s3_bucket_cold: str = "m8studio-cold"
+
+    log_level: str = "INFO"
+
+    @property
+    def projects_dir(self) -> Path:
+        return self.m8_studio_data / "projects"
+
+    @property
+    def library_dir(self) -> Path:
+        return self.m8_studio_data / "library"
+
+    @property
+    def archive_warm_dir(self) -> Path:
+        return self.m8_studio_data / "archive-warm"
+
+    @property
+    def archive_cold_dir(self) -> Path:
+        return self.m8_studio_data / "archive-cold"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

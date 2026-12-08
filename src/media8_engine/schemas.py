@@ -1,0 +1,95 @@
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+
+class GpuLockAcquireRequest(BaseModel):
+    owner: str = "manual"
+    service: str
+    operation: str
+    ttl_sec: int = Field(default=1800, ge=10, le=7200)
+    timeout_sec: float = Field(default=600.0, ge=1.0, le=3600.0)
+
+
+class GpuLockReleaseRequest(BaseModel):
+    lease_id: str
+
+
+class TranscribeProjectRequest(BaseModel):
+    source_rel: str = "derived/cut.mp4"
+    language: str = "pt"
+    model: str = "large-v3-turbo"
+    diarize: bool = False
+    align: bool = True
+
+
+class WaveCutRequest(BaseModel):
+    edl_manual: dict[str, Any]
+    grade: str = "natural"
+    limiar: float | None = None
+    crf: int = Field(default=18, ge=10, le=30)
+    fps: int = Field(default=30, ge=24, le=60)
+
+
+class ReaAnalyzeRequest(BaseModel):
+    server_path: str
+    lang: Literal["en", "zh"] = "en"
+    ocr: bool = True
+    stems: bool = True
+    packaging: bool = True
+
+
+class SliceBrollRequest(BaseModel):
+    source_rel_or_abs: str
+    start: float = Field(ge=0.0)
+    duration: float = Field(ge=5.0, le=20.0)
+    output_name: str
+    width: int = Field(default=1080, ge=480, le=2160)
+    fps: int = Field(default=30, ge=24, le=60)
+
+
+class CutoutRequest(BaseModel):
+    source_rel: str = "derived/cut.mp4"
+    start: float = Field(default=0.0, ge=0.0)
+    duration: float = Field(default=6.0, gt=0.2, le=60.0)
+    output_name: str
+    mode: Literal["prompt", "auto", "smart", "points"] = "prompt"
+    prompts: list[str] | None = None
+    exclude_prompts: list[str] | None = None
+    points: list[dict[str, Any]] | None = None
+    profile: Literal["webm-alpha", "prores4444"] = "webm-alpha"
+    feather_px: float = 0.0
+    morph_close_px: int | None = Field(default=None, ge=0, le=31)
+    fill_holes_max_area: int | None = Field(default=None, ge=0, le=50000)
+
+
+class SceneCompileRequest(BaseModel):
+    spec: dict[str, Any]
+    force_unlocked_only: bool = True
+
+
+class RenderRequest(BaseModel):
+    quality: Literal["draft", "standard", "delivery", "high"] = "delivery"
+    fps: int = Field(default=30, ge=24, le=60)
+    gpu: bool = True
+    output_name: str = "final.mp4"
+    soundtrack_path: str | None = None
+    run_qa: bool = True
+
+
+class QaRequest(BaseModel):
+    video_rel: str = "renders/final.mp4"
+    fps: float = Field(default=3.0, ge=0.5, le=10.0)
+    ajustar_volume: bool = True
+
+
+class StorageTransitionRequest(BaseModel):
+    target_tier: Literal["HOT", "WARM", "COLD"]
+    keep_renders_in_cold: bool = True
+
+
+class PurgeTotalRequest(BaseModel):
+    confirm: bool = False
+    confirm_slug: str = ""

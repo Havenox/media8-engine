@@ -1,0 +1,61 @@
+EFEITO: metal_riser  (arquivo assets/sfx/metal_riser.wav)
+NOMES EM PORTUGUES: subida metálica (subida_metalica, tensao)
+SOM: prato de bateria de tras para frente, crescendo ate parar seco
+
+Este efeito junta UM arquivo CC0 (o prato) e um grave feito pelo codigo deste projeto.
+
+-------------------------------------------------------------------------------
+PARTE 1 - o prato
+-------------------------------------------------------------------------------
+TITULO:        Cymbale 16" #3 (som numero 2313)
+PAGINA:        https://bigsoundbank.com/cymbale-16-3-s2313.html
+ARQUIVO BAIXADO: https://bigsoundbank.com/UPLOAD/bwf-en/2313.wav
+                 (WAV 48 kHz, 24 bits, mono, 22,60 s; estudio, SoundDevices MixPre-3 + Neumann KM184)
+AUTOR:         Joseph SARDIN (BigSoundBank.com). A ficha tecnica da pagina traz "Author : Joseph SARDIN".
+LICENCA:       CC0 (dominio publico)
+CITACAO DA LICENCA, como aparece na pagina do som:
+               "License CC0 (public domain): Free and royalty-free"
+               "Yes, because I intentionally release it under the CC0 license (public-domain equivalent).
+                You can download and use it without paying, without creating an account, and without
+                asking for permission."
+               A pagina de licencas do site (https://bigsoundbank.com/licenses.html) diz, em
+               "You are allowed to": "Share, copy, distribute and communicate the material by all means
+               and in all formats." / "Adapt, remix, transform and create from material." / "Use,
+               including for commercial purposes." / "Without any restrictions." e chama a licenca de
+               "CC0 1.0 Universal".
+LIDO EM:       16/09/2026
+CREDITO:       nao e obrigatorio (CC0). A mesma pagina de licencas PEDE (nao exige) um credito:
+               "Add in your credits: 'Additional sounds: Joseph SARDIN - BigSoundBank.com'". O
+               THIRD_PARTY_NOTICES.md (secao 4) tem uma linha pronta para quem quiser atender.
+
+-------------------------------------------------------------------------------
+PARTE 2 - o grave
+-------------------------------------------------------------------------------
+ORIGEM:        feito neste projeto, sem nenhuma gravacao: um seno que desce de 55 para 45 Hz (tanh 1,5)
+               somado a ruido de 30 a 120 Hz (semente 2313), crescendo de -34 dB para -20, -8 e 0 dB
+               ate o fim.
+AUTOR:         SHK Solucoes Digitais
+LICENCA:       a mesma do editor-video (veja LICENSE.md), sem terceiros
+
+-------------------------------------------------------------------------------
+COMO O ARQUIVO FOI FEITO (receita, para poder refazer)
+-------------------------------------------------------------------------------
+1. 2313.wav a partir de 3 ms antes da batida (0,017 s), primeiros 1,90 s, tirada a corrente continua
+   (DC).
+2. Corte de graves em 40 Hz (Butterworth de 2a ordem) e o trecho tocado de tras para frente: ele
+   cresce e para seco na batida.
+3. Subida em seno de 0,35 s no comeco (esconde o corte).
+4. Grave normalizado e somado 7 dB abaixo do prato; descida de 8 ms no fim.
+5. Volume acertado para a janela de 3 s ficar em -20,0 LUFS com o volume 1.0 do editor.
+6. Gravado em WAV 48 kHz, 16 bits, estereo.
+
+MEDIDAS DO ARQUIVO FINAL: 1,900 s, ponto forte em 1,654 s, pico -7,24 dBFS,
+janela de 200 ms -14,86 LUFS e janela de 3 s -22,92 LUFS no arquivo
+(com o volume 1.0 do editor: -11,94 e -20,00 LUFS).
+NIVEL: janela de 3 s em -20,0 LUFS com volume 1.0 (som longo: 6 dB abaixo da voz de -14 LUFS).
+
+OBSERVACAO: e a tecnica classica de subida metalica. A energia fica dividida como no modelo (32%
+abaixo de 150 Hz e 55% entre 2,5 e 10 kHz, contra 32% e 64%). O ponto forte e o fim da subida, em
+1,654 s: o som comeca 1,65 s antes do "at" e para logo depois dele.
+O som de referencia que serviu de modelo foi usado so para medir (duracao, volume, faixa de
+frequencia, ponto forte). Nenhum pedaco dele foi copiado, cortado, misturado ou entregue.

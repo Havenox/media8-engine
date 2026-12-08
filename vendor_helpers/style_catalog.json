@@ -1,0 +1,231 @@
+{
+  "version": 1,
+  "edit_types": [
+    {
+      "id": "clean",
+      "label": "Limpa",
+      "desc": "Só você falando, tela cheia."
+    },
+    {
+      "id": "split_top",
+      "label": "Tela dividida · imagem em cima",
+      "desc": "Imagem ou vídeo na parte de cima e você embaixo nos trechos que pedem prova."
+    },
+    {
+      "id": "split_bottom",
+      "label": "Tela dividida · imagem embaixo",
+      "desc": "Você em cima e a imagem ou vídeo embaixo nos trechos que pedem prova."
+    },
+    {
+      "id": "tela_verde",
+      "label": "Tela verde",
+      "desc": "Você fica recortado na frente e as imagens e vídeos da edição passam no fundo, sem tela dividida. Bom para comentar uma página, reagir a um vídeo ou mostrar um produto.",
+      "positions": [
+        {
+          "id": "esquerda",
+          "label": "Canto esquerdo"
+        },
+        {
+          "id": "direita",
+          "label": "Canto direito"
+        },
+        {
+          "id": "centro",
+          "label": "Meio"
+        }
+      ]
+    }
+  ],
+  "caption_styles": [
+    {
+      "id": "impacto",
+      "label": "Impacto",
+      "desc": "Letra alta e condensada com contorno preto grosso. A palavra falada acende na cor de destaque e cada frase entra com um pulinho.",
+      "animated": true,
+      "max_words": 3,
+      "lines": 1,
+      "fonts": [
+        "display_condensed"
+      ]
+    },
+    {
+      "id": "caixa_viva",
+      "label": "Caixa na palavra",
+      "desc": "Letra reta e forte. Uma caixa na cor de destaque corre de palavra em palavra seguindo a fala.",
+      "animated": true,
+      "max_words": 3,
+      "lines": 1,
+      "fonts": [
+        "sans_black"
+      ]
+    },
+    {
+      "id": "palavra_gigante",
+      "label": "Palavra gigante",
+      "desc": "Uma palavra por vez, enorme, com sombra 3D na cor de destaque. Ritmo acelerado, bom para ganchos rápidos.",
+      "animated": true,
+      "max_words": 1,
+      "lines": 1,
+      "fonts": [
+        "display_condensed"
+      ]
+    },
+    {
+      "id": "pulso",
+      "label": "Pulso",
+      "desc": "Letra redonda e grossa. A palavra falada cresce e ganha a cor de destaque; a frase sobe suave ao entrar.",
+      "animated": true,
+      "max_words": 3,
+      "lines": 1,
+      "fonts": [
+        "sans_black"
+      ]
+    },
+    {
+      "id": "fita",
+      "label": "Fita",
+      "desc": "Frase numa fita preta levemente inclinada, que abre da esquerda. Palavra falada na cor de destaque. Lê bem em qualquer fundo.",
+      "animated": true,
+      "max_words": 3,
+      "lines": 1,
+      "fonts": [
+        "sans_black"
+      ]
+    },
+    {
+      "id": "legenda_limpa",
+      "label": "Legenda discreta",
+      "desc": "Legenda de TV: frase inteira em até duas linhas sobre fundo escuro translúcido. Sem animação.",
+      "animated": false,
+      "max_words": 8,
+      "lines": 2,
+      "fonts": [
+        "text_bold"
+      ]
+    },
+    {
+      "id": "papelaria",
+      "label": "Papelaria",
+      "desc": "A frase vai se escrevendo palavra por palavra, com contorno escuro grosso. A palavra falada acende na cor de destaque e cresce um pouco.",
+      "animated": true,
+      "max_words": 3,
+      "lines": 1,
+      "fonts": [
+        "sans_black"
+      ]
+    },
+    {
+      "id": "papelaria_papel",
+      "label": "Papelaria em fundo claro",
+      "desc": "A mesma legenda para gráfico de fundo claro: letra escura com halo branco, para não sumir no papel.",
+      "animated": true,
+      "max_words": 3,
+      "lines": 1,
+      "fonts": [
+        "sans_black"
+      ]
+    },
+    {
+      "id": "depoimento",
+      "label": "Depoimento",
+      "desc": "Marca a fala de outra pessoa: a frase fica na cor de destaque e a palavra falada, branca.",
+      "animated": true,
+      "max_words": 3,
+      "lines": 1,
+      "fonts": [
+        "sans_black"
+      ]
+    }
+  ],
+  "hook_styles": [
+    {
+      "id": "manchete",
+      "label": "Manchete",
+      "desc": "Título grande e condensado com contorno preto. A segunda linha vem na cor de destaque.",
+      "fonts": [
+        "display_condensed"
+      ]
+    },
+    {
+      "id": "tarja",
+      "label": "Tarjas",
+      "desc": "Cada linha numa tarja sólida, uma branca e outra na cor de destaque, levemente inclinadas.",
+      "fonts": [
+        "sans_black"
+      ]
+    },
+    {
+      "id": "balao",
+      "label": "Balão",
+      "desc": "Balão branco de conversa com texto escuro, como uma pergunta que o público faria.",
+      "fonts": [
+        "sans_extrabold"
+      ]
+    },
+    {
+      "id": "marcador",
+      "label": "Marca-texto",
+      "desc": "Letra de pincel sobre faixas de marca-texto na cor de destaque. Visual feito à mão.",
+      "fonts": [
+        "marker"
+      ]
+    },
+    {
+      "id": "vidro",
+      "label": "Vidro escuro",
+      "desc": "Painel escuro translúcido com texto branco e um detalhe na cor de destaque. Visual limpo e premium.",
+      "fonts": [
+        "sans_extrabold"
+      ]
+    }
+  ],
+  "elements": [
+    {
+      "id": "zoom_cuts",
+      "label": "Zoom nos cortes",
+      "default": true
+    },
+    {
+      "id": "push_in",
+      "label": "Aproximação lenta",
+      "default": false
+    },
+    {
+      "id": "flash",
+      "label": "Flash nas trocas de imagem",
+      "default": false
+    },
+    {
+      "id": "motion",
+      "label": "Motion: anima os momentos fortes da fala",
+      "default": true
+    },
+    {
+      "id": "sfx",
+      "label": "Efeitos sonoros",
+      "default": true
+    },
+    {
+      "id": "music",
+      "label": "Trilha de fundo",
+      "default": false
+    },
+    {
+      "id": "cta",
+      "label": "Card de chamada no final",
+      "default": true
+    },
+    {
+      "id": "disclaimer",
+      "label": "Aviso de resultado individual",
+      "default": false
+    }
+  ],
+  "hook_markup": "Palavras entre asteriscos no texto do gancho ganham a cor de destaque: \"Você está *perdendo venda* assim\". Palavra tocada pelo destaque sai inteira colorida. Use \\* para um asterisco de verdade. Chamada e aviso não têm destaque. Emoji e símbolos que a fonte não tem são tirados.",
+  "defaults": {
+    "edit_type": "clean",
+    "caption_style": "impacto",
+    "hook_style": "manchete",
+    "accent": "#FFC400"
+  }
+}

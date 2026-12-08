@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "media8-engine"
+version = "0.1.0"
+description = "Orquestrador proprietário de produção de vídeos (wave-cutter, asset-curator, scene-builder, qa-gate, storage-manager, gpu-lock e Gateway MCP) — Havenox-PC"
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi>=0.115.0",
+  "uvicorn[standard]>=0.32.0",
+  "python-multipart>=0.0.12",
+  "pydantic>=2.9.0",
+  "pydantic-settings>=2.6.0",
+  "aiofiles>=24.1.0",
+  "httpx>=0.28.0",
+  "mcp>=2.0.0,<3",
+  "boto3>=1.35.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[tool.setuptools.packages.find]
+where = ["src"]

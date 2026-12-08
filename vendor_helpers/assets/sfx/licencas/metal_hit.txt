@@ -1,0 +1,62 @@
+EFEITO: metal_hit  (arquivo assets/sfx/metal_hit.wav)
+NOMES EM PORTUGUES: impacto metálico (impacto_metalico, impacto, metal)
+SOM: batida de metal (bigorna) sobre um grave que cresce e segura
+
+Este efeito junta UM arquivo CC0 (a batida de metal) e um grave feito pelo codigo deste projeto.
+
+-------------------------------------------------------------------------------
+PARTE 1 - a batida de metal
+-------------------------------------------------------------------------------
+TITULO:        Anvil #2 (som numero 3590)
+PAGINA:        https://bigsoundbank.com/anvil-2-s3590.html
+ARQUIVO BAIXADO: https://bigsoundbank.com/UPLOAD/bwf-en/3590.wav
+                 (WAV 48 kHz, 24 bits, mono, 22,01 s)
+AUTOR:         Pablo BERGEL, publicado pela BigSoundBank.com. A ficha tecnica da pagina traz
+               "Author : Pablo BERGEL".
+LICENCA:       CC0 (dominio publico)
+CITACAO DA LICENCA, como aparece na pagina do som:
+               "License CC0 (public domain): Free and royalty-free"
+               "Yes, because I intentionally release it under the CC0 license (public-domain equivalent).
+                You can download and use it without paying, without creating an account, and without
+                asking for permission."
+               A pagina de licencas do site (https://bigsoundbank.com/licenses.html) diz, em
+               "You are allowed to": "Share, copy, distribute and communicate the material by all means
+               and in all formats." / "Adapt, remix, transform and create from material." / "Use,
+               including for commercial purposes." / "Without any restrictions." e chama a licenca de
+               "CC0 1.0 Universal".
+LIDO EM:       16/09/2026
+CREDITO:       nao e obrigatorio (CC0). A mesma pagina de licencas PEDE (nao exige) um credito:
+               "Add in your credits: 'Additional sounds: Joseph SARDIN - BigSoundBank.com'". O
+               THIRD_PARTY_NOTICES.md (secao 4) tem uma linha pronta para quem quiser atender.
+
+-------------------------------------------------------------------------------
+PARTE 2 - o grave
+-------------------------------------------------------------------------------
+ORIGEM:        feito neste projeto, sem nenhuma gravacao: um seno que desce de 48 para 32 Hz (constante de
+               0,4 s depois da batida), saturado (tanh com ganho 2,5), que cresce de -40 dB ate a batida
+               e depois fica em -4 / -9 / -16 dB aos 0,3 / 0,8 / 1,1 s depois dela.
+AUTOR:         SHK Solucoes Digitais
+LICENCA:       a mesma do editor-video (veja LICENSE.md), sem terceiros
+
+-------------------------------------------------------------------------------
+COMO O ARQUIVO FOI FEITO (receita, para poder refazer)
+-------------------------------------------------------------------------------
+1. A primeira batida de 3590.wav (em 0,161 s), tirada a corrente continua (DC), corte de graves em
+   200 Hz (Butterworth de 2a ordem), comeco 2 ms antes, cortada em 1,02 s (antes da proxima batida),
+   descida de 300 ms.
+2. Grave e batida normalizados; a batida entra em 0,17 s, 2 dB abaixo do grave.
+3. Total de 1,450 s, subida de 0,5 ms e descida de 120 ms.
+4. Volume acertado para a janela de 3 s ficar em -20,0 LUFS com o volume 1.0 do editor.
+5. Gravado em WAV 48 kHz, 16 bits, estereo.
+
+MEDIDAS DO ARQUIVO FINAL: 1,450 s, ponto forte em 0,164 s, pico -6,30 dBFS,
+janela de 200 ms -13,74 LUFS e janela de 3 s -22,92 LUFS no arquivo
+(com o volume 1.0 do editor: -10,82 e -20,00 LUFS).
+NIVEL: janela de 3 s em -20,0 LUFS com volume 1.0, o teto dos sons longos (com -10 LUFS na janela de
+200 ms a janela de 3 s passaria do teto; a de 200 ms fica em -10,8).
+
+OBSERVACAO HONESTA: como no modelo, quase toda a energia e grave (95% abaixo de 150 Hz, contra 92%),
+e o metal soa por cima. Numa caixinha de celular o grave quase nao aparece, entao o que se ouve e
+a bigorna. O modelo tem mais de 2 s; este tem 1,45 s. O ponto forte e a batida, em 0,164 s.
+O som de referencia que serviu de modelo foi usado so para medir (duracao, volume, faixa de
+frequencia, ponto forte). Nenhum pedaco dele foi copiado, cortado, misturado ou entregue.
