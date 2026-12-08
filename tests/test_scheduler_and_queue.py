@@ -1,0 +1,168 @@
+from __future__ import annotations
+
+import asyncio
+import time
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from media8_engine.api import create_app
+from media8_engine.config import Settings
+from media8_engine.scheduler import ResourceScheduler
+
+
+def test_scheduler_allows_parallel_light_and_nvenc_but_serializes_heavy(tmp_path: Path) -> None:
+    sched = ResourceScheduler(
+        tmp_path / "state",
+        vram_budget_mb=10500,
+        ram_budget_mb=9500,
+        max_ai_heavy=1,
+        max_ai_light=2,
+        max_render_hf=2,
+        max_nvenc_fast=3,
+    )
+
+    async def _run():
+        # 3 nvenc_fast concorrentes cabem juntos (1200 VRAM, 1200 RAM)
+        l1 = await sched.acquire("t", "nvenc-fast", "w1")
+        l2 = await sched.acquire("t", "nvenc-fast", "w2")
+        l3 = await sched.acquire("t", "media8-wave", "w3")
+        st = await sched.status()
+        assert st["pool_active"]["nvenc_fast"] == 3
+
+        # background-remover (8000 VRAM + 6500 RAM) cabe junto com apenas <= 2500 VRAM usados -> 3x nvenc (1200) + bgremover (8000) = 9200 <= 10500, RAM 7700 <= 9500
+        lb = await sched.acquire("t", "background-remover", "cut1")
+        # Com bgremover ativo, whisperx (4800 VRAM, ai_heavy=1) deve esperar!
+        with pytest.raises(TimeoutError):
+            await sched.acquire("t", "whisperx", "tr1", timeout_sec=0.05)
+
+        await sched.release(lb.lease_id)
+        await sched.release(l1.lease_id)
+        await sched.release(l2.lease_id)
+        await sched.release(l3.lease_id)
+
+        # 2x hf-renderer concorrentes cabem juntos (1200 VRAM, 6400 RAM <= 9500)
+        r1 = await sched.acquire("t", "hf-renderer", "p1")
+        r2 = await sched.acquire("t", "hf-renderer", "p2")
+        with pytest.raises(TimeoutError):
+            await sched.acquire("t", "hf-renderer", "p3", timeout_sec=0.05)
+        await sched.release(r1.lease_id)
+        await sched.release(r2.lease_id)
+
+    asyncio.run(_run())
+
+
+def test_scheduler_warm_model_affinity_drains_same_heavy_model_respecting_streak(tmp_path: Path) -> None:
+    sched = ResourceScheduler(
+        tmp_path / "state",
+        vram_budget_mb=10500,
+        ram_budget_mb=9500,
+        max_ai_heavy=1,
+        max_heavy_streak=2,
+    )
+
+    async def _run():
+        order: list[str] = []
+        hold_ev = asyncio.Event()
+
+        l_init = await sched.acquire("t", "background-remover", "seed")
+
+        async def _wait_for(svc: str, tag: str) -> None:
+            lease = await sched.acquire("t", svc, tag, timeout_sec=5.0)
+            order.append(tag)
+            await sched.release(lease.lease_id)
+
+        t_wx = asyncio.create_task(_wait_for("whisperx", "wx_first"))
+        await asyncio.sleep(0.02)
+        t_bg2 = asyncio.create_task(_wait_for("background-remover", "bg_second"))
+        await asyncio.sleep(0.02)
+        t_bg3 = asyncio.create_task(_wait_for("background-remover", "bg_third"))
+        await asyncio.sleep(0.02)
+
+        # Libera seed (heavy_streak=1 para bgremover -> bg_second ganha por afinidade, atingindo streak=2; depois wx_first entra antes de bg_third!)
+        await sched.release(l_init.lease_id)
+        await asyncio.gather(t_wx, t_bg2, t_bg3)
+        assert order[0] == "bg_second"
+        assert order[1] == "wx_first"
+        assert order[2] == "bg_third"
+        assert not hold_ev.is_set()
+
+    asyncio.run(_run())
+
+
+def test_async_job_queue_batch_isolation_cancel_and_25_mcp_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = Settings(
+        m8_studio_data=tmp_path / "studio",
+        jobs_dir=tmp_path / "jobs",
+        state_dir=tmp_path / "state",
+        scheduler_max_render_hf=2,
+    )
+    app = create_app(cfg)
+
+    for pid in ("p_ok", "p_fail"):
+        (cfg.projects_dir / pid / "hf").mkdir(parents=True, exist_ok=True)
+        (cfg.projects_dir / pid / "renders").mkdir(parents=True, exist_ok=True)
+
+    async def _fake_render(_cfg, lock, *, project_hf_dir: Path, output_mp4: Path, **_kwargs):
+        async with lock.hold(owner="test", service="hf-renderer", operation=project_hf_dir.parent.name):
+            await asyncio.sleep(0.05)
+            if project_hf_dir.parent.name == "p_fail":
+                raise RuntimeError("falha simulada em p_fail")
+            output_mp4.write_bytes(b"MP4_OK")
+            return {"output_mp4": str(output_mp4), "size_bytes": 6}
+
+    monkeypatch.setattr("media8_engine.clients.render_project_via_hf", _fake_render)
+
+    with TestClient(app) as client:
+        r_ok = client.post(
+            "/v1/projects/p_ok/render?async_job=true&batch_id=lote_teste",
+            json={"quality": "draft", "run_qa": False},
+        )
+        r_fail = client.post(
+            "/v1/projects/p_fail/render?async_job=true&batch_id=lote_teste",
+            json={"quality": "draft", "run_qa": False},
+        )
+        assert r_ok.status_code == 202
+        assert r_fail.status_code == 202
+        jid_ok = r_ok.json()["job_id"]
+        jid_fail = r_fail.json()["job_id"]
+
+        batch = None
+        for _ in range(50):
+            b = client.get("/v1/batches/lote_teste")
+            assert b.status_code == 200
+            batch = b.json()
+            if batch["done"]:
+                break
+            time.sleep(0.05)
+
+        assert batch is not None and batch["done"] is True
+        assert batch["completed"] == 1
+        assert batch["failed"] == 1
+        assert client.get(f"/v1/jobs/{jid_ok}").json()["status"] == "completed"
+        assert "falha simulada" in client.get(f"/v1/jobs/{jid_fail}").json()["error"]
+        assert client.get("/v1/scheduler").json()["vram_budget_mb"] == 10500
+
+        # Checa 25 tools MCP
+        hdr = {"Accept": "application/json, text/event-stream"}
+        client.post(
+            "/mcp/",
+            headers=hdr,
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "pytest", "version": "1.0"}},
+            },
+        )
+        tools = {
+            t["name"]
+            for t in client.post(
+                "/mcp/",
+                headers=hdr,
+                json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+            ).json()["result"]["tools"]
+        }
+        assert len(tools) == 25
+        assert {"m8_brand_kit_save", "m8_brand_kit_evolve", "m8_project_feedback_log", "m8_job_status", "m8_batch_status"} <= tools

@@ -194,7 +194,7 @@ def test_mcp_has_20_tools_and_blocks_return_intent(tmp_path: Path) -> None:
         return [t.name for t in tools]
 
     names = asyncio.run(_check())
-    assert len(names) == 20
+    assert len(names) >= 20
     assert "m8_ingest_url" in names
 
     tool_fn = next(t for t in asyncio.run(mcp.list_tools()) if t.name == "m8_ingest_url")

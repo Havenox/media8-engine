@@ -9,13 +9,14 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from media8_engine import asset_curator, camera_captions, clients, qa_gate, scene_builder, storage_manager, transfer, url_ingest, wave_cutter
+from media8_engine import asset_curator, brand_kits, camera_captions, clients, qa_gate, scene_builder, storage_manager, transfer, url_ingest, wave_cutter
 from media8_engine.config import Settings
 from media8_engine.gpu_lock import GpuLockManager, inspect_gpu, inspect_runtime_caps
+from media8_engine.job_queue import EngineJobQueue
 from media8_engine.schemas import IngestUrlRequest
 
 
-def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager) -> MCPServer:
+def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: EngineJobQueue | None = None) -> MCPServer:
     mcp = MCPServer("media8-engine")
 
     @mcp.tool()
@@ -195,29 +196,41 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager) -> MCPServer
         output_name: str = "final.mp4",
         soundtrack_path: str | None = None,
         run_qa: bool = True,
+        async_job: bool = False,
+        batch_id: str | None = None,
     ) -> str:
-        """Renderiza no hf-renderer GPU (:9847), aplica mixagem (-14 LUFS) opcional e valida via qa-gate (RapidOCR CUDA)."""
+        """Renderiza no hf-renderer GPU (:9847), aplica mixagem (-14 LUFS) opcional e valida via qa-gate. Com async_job=True retorna job_id imediato."""
         proj = settings.projects_dir / project_id
-        raw_out = proj / "renders" / f"raw_{output_name}"
-        render_res = await clients.render_project_via_hf(
-            settings,
-            gpu_lock,
-            project_hf_dir=proj / "hf",
-            output_mp4=raw_out,
-            quality=quality,
-            gpu=True,
-        )
-        final_out = proj / "renders" / output_name
-        if soundtrack_path:
-            qa_gate.mix_soundtrack(settings, project_id, input_video=raw_out, track_path=Path(soundtrack_path), output_video=final_out)
-        else:
-            import shutil
-            shutil.copy2(raw_out, final_out)
-        qa_res = None
-        if run_qa:
-            async with gpu_lock.hold(owner="mcp", service="media8-qa", operation=f"portao:{project_id}"):
-                qa_res = qa_gate.run_portao_qa(settings, project_id, video_path=final_out, ajustar_volume=True)
-        return json.dumps({"render": render_res, "final_mp4": str(final_out), "qa": qa_res}, ensure_ascii=False, indent=2)
+
+        async def _work() -> dict[str, Any]:
+            raw_out = proj / "renders" / f"raw_{output_name}"
+            render_res = await clients.render_project_via_hf(
+                settings,
+                gpu_lock,
+                project_hf_dir=proj / "hf",
+                output_mp4=raw_out,
+                quality=quality,
+                gpu=True,
+            )
+            final_out = proj / "renders" / output_name
+            if soundtrack_path:
+                qa_gate.mix_soundtrack(settings, project_id, input_video=raw_out, track_path=Path(soundtrack_path), output_video=final_out)
+            else:
+                import shutil
+                shutil.copy2(raw_out, final_out)
+            qa_res = None
+            if run_qa:
+                async with gpu_lock.hold(owner="mcp", service="media8-qa", operation=f"portao:{project_id}"):
+                    qa_res = qa_gate.run_portao_qa(settings, project_id, video_path=final_out, ajustar_volume=True)
+            return {"render": render_res, "final_mp4": str(final_out), "qa": qa_res}
+
+        if async_job and job_queue is not None:
+            return json.dumps(
+                job_queue.submit_async(_work, project_id=project_id, operation="render", batch_id=batch_id),
+                ensure_ascii=False,
+                indent=2,
+            )
+        return json.dumps(await _work(), ensure_ascii=False, indent=2)
 
     @mcp.tool()
     def m8_storage_transition(project_id: str, target_tier: str, keep_renders_in_cold: bool = True) -> str:
@@ -292,5 +305,115 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager) -> MCPServer
         )
         res = await url_ingest.handle_ingest_url(settings, gpu_lock, req)
         return json.dumps(res, ensure_ascii=False, indent=2)
+
+    @mcp.tool()
+    def m8_brand_kit_save(
+        kit_id: str,
+        name: str,
+        inherits: str = "padrao-ouro-v2",
+        colors: dict[str, Any] | None = None,
+        fonts: dict[str, Any] | None = None,
+        rules: dict[str, Any] | None = None,
+        grade_preset: str = "natural",
+        editorial_directives: list[str] | None = None,
+        avoid_rules: list[str] | None = None,
+        reference_sources: list[dict[str, Any]] | None = None,
+        source_project: str | None = None,
+        reason: str = "Criação via briefing/referência",
+        overwrite: bool = False,
+    ) -> str:
+        """Cria e persiste um novo Brand Kit reutilizável em library/brand-kits/ com versionamento."""
+        res = brand_kits.create_brand_kit(
+            settings,
+            {
+                "id": kit_id,
+                "name": name,
+                "inherits": inherits,
+                "colors": colors or {},
+                "fonts": fonts or {},
+                "rules": rules or {},
+                "grade_preset": grade_preset,
+                "editorial_directives": editorial_directives or [],
+                "avoid_rules": avoid_rules or [],
+                "reference_sources": reference_sources or [],
+                "source_project": source_project,
+                "reason": reason,
+                "overwrite": overwrite,
+            },
+        )
+        return json.dumps(res, ensure_ascii=False, indent=2)
+
+    @mcp.tool()
+    def m8_brand_kit_evolve(
+        kit_id: str,
+        reason: str,
+        colors: dict[str, Any] | None = None,
+        fonts: dict[str, Any] | None = None,
+        rules: dict[str, Any] | None = None,
+        add_editorial_directives: list[str] | None = None,
+        add_avoid_rules: list[str] | None = None,
+        source_project: str | None = None,
+    ) -> str:
+        """Evolui incrementalmente um Brand Kit existente com preferências aprendidas, incrementando versão e changelog."""
+        res = brand_kits.evolve_brand_kit(
+            settings,
+            kit_id,
+            {
+                "reason": reason,
+                "colors": colors or {},
+                "fonts": fonts or {},
+                "rules": rules or {},
+                "add_editorial_directives": add_editorial_directives or [],
+                "add_avoid_rules": add_avoid_rules or [],
+                "source_project": source_project,
+            },
+        )
+        return json.dumps(res, ensure_ascii=False, indent=2)
+
+    @mcp.tool()
+    def m8_project_feedback_log(
+        project_id: str,
+        note: str | None = None,
+        scope: str = "project",
+        rule_patch: dict[str, Any] | None = None,
+        add_editorial_directives: list[str] | None = None,
+        add_avoid_rules: list[str] | None = None,
+        apply_override: bool = True,
+        promote_to_brand_kit: str | None = None,
+    ) -> str:
+        """Registra ajuste da rodada em feedback_log.jsonl (aplicando override e/ou promovendo ao Brand Kit) ou consulta histórico quando note for omitido."""
+        if not note:
+            return json.dumps(brand_kits.list_project_feedback(settings, project_id), ensure_ascii=False, indent=2)
+        res = brand_kits.record_project_feedback(
+            settings,
+            project_id,
+            {
+                "note": note,
+                "scope": scope,
+                "rule_patch": rule_patch or {},
+                "add_editorial_directives": add_editorial_directives or [],
+                "add_avoid_rules": add_avoid_rules or [],
+                "apply_override": apply_override,
+                "promote_to_brand_kit": promote_to_brand_kit,
+            },
+        )
+        return json.dumps(res, ensure_ascii=False, indent=2)
+
+    @mcp.tool()
+    def m8_job_status(job_id: str) -> str:
+        """Consulta o status e resultado de um job assíncrono enfileirado via ?async_job=true."""
+        if job_queue is None:
+            raise RuntimeError("Job queue indisponível")
+        rec = job_queue.get_job(job_id)
+        if not rec:
+            raise FileNotFoundError(f"Job não encontrado: {job_id}")
+        return json.dumps(rec, ensure_ascii=False, indent=2, default=str)
+
+    @mcp.tool()
+    def m8_batch_status(batch_id: str) -> str:
+        """Consulta resumo consolidado de um lote (`batch_id`) com totais e itens individuais."""
+        if job_queue is None:
+            raise RuntimeError("Job queue indisponível")
+        return json.dumps(job_queue.get_batch_summary(batch_id), ensure_ascii=False, indent=2, default=str)
 
     return mcp

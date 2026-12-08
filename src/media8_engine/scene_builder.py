@@ -9,6 +9,13 @@ from html import escape
 from pathlib import Path
 from typing import Any
 
+from media8_engine.brand_kits import (
+    DEFAULTS_PADRAO_OURO_V2,
+    deep_merge as _deep_merge,
+    get_brand_kit_detail,
+    list_brand_kits,
+    resolve_brand_kit,
+)
 from media8_engine.camera_captions import (
     build_camera_events,
     build_sfx_plan,
@@ -21,123 +28,6 @@ from media8_engine.camera_captions import (
 from media8_engine.config import Settings
 from media8_engine.scene_templates import render_end_card_html, render_scene_html
 from media8_engine.wave_cutter import load_cut_points
-
-DEFAULTS_PADRAO_OURO_V2: dict[str, Any] = {
-    "id": "padrao-ouro-v2",
-    "aspect": "9:16",
-    "width": 1080,
-    "height": 1920,
-    "fps": 30,
-    "colors": {
-        "bg_paper": "#FEF9F3",
-        "ink": "#2A241E",
-        "accent": "#E6D2A8",
-        "accent_secondary": "#B8863B",
-        "warn": "#FF7E6B",
-        "caption_text": "#F7F4EE",
-        "scrim_rgba": "rgba(10,9,7,0.84)",
-    },
-    "rules": {
-        "caption_font_px": 66,
-        "caption_single_line": True,
-        "caption_max_chars": 22,
-        "caption_max_words": 3,
-        "caption_style": "discreta",
-        "caption_y_default": 1280,
-        "no_zoom_out": True,
-        "zoom_in_duration_s": 0.58,
-        "zoom_in_ease": "power2.inOut",
-        "zoom_min_gap_s": 4.5,
-        "zoom_scale": 1.15,
-        "split_min_s": 5.0,
-        "split_max_s": 12.0,
-        "split_top_height_px": 940,
-        "fg_mask_bottom_feather": "48%..68%",
-        "max_narrator_absence_s": 4.0,
-        "graphic_start_delay_s": 0.0,
-        "bgremover_keep_fg_prompts": ["person", "microphone", "microphone stand"],
-    },
-}
-
-
-def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
-    out = dict(base)
-    for k, v in (override or {}).items():
-        if isinstance(v, dict) and isinstance(out.get(k), dict):
-            out[k] = _deep_merge(out[k], v)
-        else:
-            out[k] = v
-    return out
-
-
-def resolve_brand_kit(settings: Settings, proj_dir: Path, brand_kit_id: str | None = None) -> dict[str, Any]:
-    """3 camadas: Defaults Padrão Ouro v2 -> library/brand-kits/<id>.json -> recipe/overrides.json."""
-    merged = json.loads(json.dumps(DEFAULTS_PADRAO_OURO_V2))
-    kit_name = brand_kit_id or "consultorio-elegancia"
-    lib_kit = settings.library_dir / "brand-kits" / f"{kit_name}.json"
-    if lib_kit.is_file():
-        data = json.loads(lib_kit.read_text(encoding="utf-8"))
-        if data.get("inherits") and (settings.library_dir / "brand-kits" / f"{data['inherits']}.json").is_file():
-            parent_data = json.loads((settings.library_dir / "brand-kits" / f"{data['inherits']}.json").read_text(encoding="utf-8"))
-            merged = _deep_merge(merged, parent_data)
-        merged = _deep_merge(merged, data)
-
-    proj_kit = proj_dir / "recipe" / "brand-kit.json"
-    if proj_kit.is_file():
-        merged = _deep_merge(merged, json.loads(proj_kit.read_text(encoding="utf-8")))
-
-    overrides = proj_dir / "recipe" / "overrides.json"
-    if overrides.is_file():
-        merged = _deep_merge(merged, json.loads(overrides.read_text(encoding="utf-8")))
-    return merged
-
-
-def list_brand_kits(settings: Settings) -> list[dict[str, Any]]:
-    """Lista Brand Kits em library/brand-kits/ com resumo de cores e herança."""
-    kits_dir = settings.library_dir / "brand-kits"
-    out: list[dict[str, Any]] = []
-    if kits_dir.is_dir():
-        for p in sorted(kits_dir.glob("*.json")):
-            try:
-                raw = json.loads(p.read_text(encoding="utf-8"))
-                kit_id = str(raw.get("id") or p.stem)
-                resolved = resolve_brand_kit(settings, settings.projects_dir / "__nonexistent__", kit_id)
-                out.append(
-                    {
-                        "id": kit_id,
-                        "name": raw.get("name") or kit_id,
-                        "inherits": raw.get("inherits"),
-                        "aspect": resolved.get("aspect", "9:16"),
-                        "colors": resolved.get("colors", {}),
-                        "grade_preset": raw.get("grade_preset", "natural"),
-                    }
-                )
-            except Exception:
-                continue
-    if not out:
-        out.append(
-            {
-                "id": DEFAULTS_PADRAO_OURO_V2["id"],
-                "name": "Padrão Ouro v2 (Default)",
-                "inherits": None,
-                "aspect": DEFAULTS_PADRAO_OURO_V2["aspect"],
-                "colors": DEFAULTS_PADRAO_OURO_V2["colors"],
-                "grade_preset": "natural",
-            }
-        )
-    return out
-
-
-def get_brand_kit_detail(settings: Settings, kit_id: str) -> dict[str, Any]:
-    """Retorna Brand Kit resolvido (com herança aplicada) ou FileNotFoundError se não existir."""
-    if not kit_id or any(c in kit_id for c in ("/", "\\", "..")):
-        raise ValueError("kit_id inválido")
-    lib_kit = settings.library_dir / "brand-kits" / f"{kit_id}.json"
-    if not lib_kit.is_file():
-        if kit_id == DEFAULTS_PADRAO_OURO_V2["id"]:
-            return json.loads(json.dumps(DEFAULTS_PADRAO_OURO_V2))
-        raise FileNotFoundError(f"Brand kit não encontrado: {kit_id}")
-    return resolve_brand_kit(settings, settings.projects_dir / "__nonexistent__", kit_id)
 
 
 def validate_spec(spec: dict[str, Any], rules: dict[str, Any]) -> list[str]:

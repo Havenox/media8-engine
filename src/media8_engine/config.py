@@ -14,6 +14,14 @@ class Settings(BaseSettings):
 
     media8_use_nvenc: bool = True
     gpu_lock_default_ttl_sec: int = 1800
+    scheduler_acquire_timeout_sec: float = 3600.0
+    scheduler_vram_budget_mb: int = 10500
+    scheduler_ram_budget_mb: int = 9500
+    scheduler_max_ai_heavy: int = 1
+    scheduler_max_ai_light: int = 2
+    scheduler_max_render_hf: int = 1
+    scheduler_max_nvenc_fast: int = 3
+    scheduler_max_heavy_streak: int = 5
 
     # Serviços satélites
     bgr_url: str = "http://host.docker.internal:8765"

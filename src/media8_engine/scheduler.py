@@ -1,0 +1,294 @@
+"""Resource-Aware Scheduler: orçamento VRAM + RAM WSL2 + slots por pool + afinidade de modelo quente."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+import uuid
+from collections import Counter
+from contextlib import asynccontextmanager
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any, AsyncIterator
+
+from media8_engine.gpu_lock import GpuLockManager
+
+SERVICE_PROFILES: dict[str, tuple[str, int, int]] = {
+    "background-remover": ("ai_heavy", 8000, 6500),
+    "whisperx": ("ai_heavy", 4800, 4500),
+    "rea-video": ("ai_light_gpu", 1500, 1800),
+    "media8-qa": ("ai_light_gpu", 1200, 1000),
+    "hf-renderer": ("render_hf", 600, 3200),
+    "media8-wave": ("nvenc_fast", 400, 400),
+    "media8-engine": ("nvenc_fast", 400, 400),
+    "nvenc-fast": ("nvenc_fast", 400, 400),
+    "slice-broll": ("nvenc_fast", 400, 400),
+}
+_DEFAULT_PROFILE = ("ai_heavy", 8000, 4000)
+
+
+@dataclass
+class ScheduledLease:
+    lease_id: str
+    owner: str
+    service: str
+    operation: str
+    pool: str
+    vram_mb: int
+    ram_mb: int
+    acquired_at: float
+    expires_at: float
+
+
+@dataclass
+class _Waiter:
+    seq: int
+    owner: str
+    service: str
+    operation: str
+    pool: str
+    vram_mb: int
+    ram_mb: int
+    ttl_sec: int
+    enqueued_at: float
+    cancelled: bool = False
+
+
+class ResourceScheduler(GpuLockManager):
+    """Escalona operações concorrentes seguras por pool (VRAM + RAM + afinidade de modelo)."""
+
+    def __init__(
+        self,
+        state_dir: Path,
+        *,
+        default_ttl_sec: int = 1800,
+        default_acquire_timeout_sec: float = 3600.0,
+        vram_budget_mb: int = 10500,
+        ram_budget_mb: int = 9500,
+        max_ai_heavy: int = 1,
+        max_ai_light: int = 2,
+        max_render_hf: int = 1,
+        max_nvenc_fast: int = 3,
+        max_heavy_streak: int = 5,
+    ) -> None:
+        super().__init__(state_dir, default_ttl_sec=default_ttl_sec)
+        self.default_acquire_timeout_sec = float(default_acquire_timeout_sec)
+        self.vram_budget_mb = int(vram_budget_mb)
+        self.ram_budget_mb = int(ram_budget_mb)
+        self.pool_limits: dict[str, int] = {
+            "ai_heavy": max(1, int(max_ai_heavy)),
+            "ai_light_gpu": max(1, int(max_ai_light)),
+            "render_hf": max(1, int(max_render_hf)),
+            "nvenc_fast": max(1, int(max_nvenc_fast)),
+        }
+        self.max_heavy_streak = max(1, int(max_heavy_streak))
+        self.anti_starvation_sec = 180.0
+
+        self._cond = asyncio.Condition()
+        self._seq = 0
+        self._active_leases: dict[str, ScheduledLease] = {}
+        self._waiters: list[_Waiter] = []
+        self._last_heavy_service: str | None = None
+        self._last_heavy_released_at: float = 0.0
+        self._heavy_streak: int = 0
+
+    def _profile_for(self, service: str) -> tuple[str, int, int]:
+        return SERVICE_PROFILES.get(service, _DEFAULT_PROFILE)
+
+    def _persist_state(self) -> None:
+        try:
+            self.state_dir.mkdir(parents=True, exist_ok=True)
+            active_list = [asdict(l) for l in self._active_leases.values()]
+            (self.state_dir / "gpu_lock_state.json").write_text(
+                json.dumps(
+                    {
+                        "current": active_list[0] if active_list else None,
+                        "active": active_list,
+                        "recent": self._history[:10],
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
+
+    def _evict_expired_sync(self) -> None:
+        now = time.time()
+        expired_ids = [lid for lid, lease in self._active_leases.items() if now > lease.expires_at]
+        if not expired_ids:
+            return
+        for lid in expired_ids:
+            lease = self._active_leases.pop(lid)
+            self._record_lease_history(lease, status="expired")
+        self._persist_state()
+
+    def _record_lease_history(self, lease: ScheduledLease, status: str) -> None:
+        entry = {
+            **asdict(lease),
+            "released_at": round(time.time(), 3),
+            "duration_sec": round(max(0.0, time.time() - lease.acquired_at), 3),
+            "outcome": status,
+        }
+        self._history.insert(0, entry)
+        del self._history[25:]
+
+    def _can_admit(self, w: _Waiter) -> bool:
+        pool_counts = Counter(l.pool for l in self._active_leases.values())
+        if pool_counts[w.pool] >= self.pool_limits.get(w.pool, 1):
+            return False
+        used_vram = sum(l.vram_mb for l in self._active_leases.values())
+        used_ram = sum(l.ram_mb for l in self._active_leases.values())
+        return (used_vram + w.vram_mb <= self.vram_budget_mb) and (used_ram + w.ram_mb <= self.ram_budget_mb)
+
+    def _pick_next_eligible_seq(self) -> int | None:
+        eligible = [w for w in self._waiters if not w.cancelled and self._can_admit(w)]
+        if not eligible:
+            return None
+        now = time.time()
+        # Afinidade de modelo quente no pool ai_heavy sem causar starvation
+        if (
+            self._last_heavy_service
+            and (now - self._last_heavy_released_at) <= 60.0
+            and self._heavy_streak < self.max_heavy_streak
+        ):
+            starved = [w for w in eligible if (now - w.enqueued_at) >= self.anti_starvation_sec]
+            if starved:
+                return min(starved, key=lambda w: w.seq).seq
+            affinity_hits = [
+                w for w in eligible if w.pool == "ai_heavy" and w.service == self._last_heavy_service
+            ]
+            if affinity_hits:
+                # Prefere o waiter de afinidade se não houver outro pool independente à frente, ou sempre drena heavy
+                non_heavy_ahead = [w for w in eligible if w.pool != "ai_heavy" and w.seq < affinity_hits[0].seq]
+                if not non_heavy_ahead:
+                    return affinity_hits[0].seq
+        return min(eligible, key=lambda w: w.seq).seq
+
+    async def acquire(
+        self,
+        owner: str,
+        service: str,
+        operation: str,
+        ttl_sec: int | None = None,
+        timeout_sec: float | None = None,
+    ) -> ScheduledLease:  # type: ignore[override]
+        pool, vram_mb, ram_mb = self._profile_for(service)
+        ttl = int(ttl_sec or self.default_ttl_sec)
+        wait_timeout = float(timeout_sec if timeout_sec is not None else self.default_acquire_timeout_sec)
+
+        async with self._cond:
+            self._seq += 1
+            waiter = _Waiter(
+                seq=self._seq,
+                owner=owner,
+                service=service,
+                operation=operation,
+                pool=pool,
+                vram_mb=vram_mb,
+                ram_mb=ram_mb,
+                ttl_sec=ttl,
+                enqueued_at=time.time(),
+            )
+            self._waiters.append(waiter)
+            deadline = time.monotonic() + wait_timeout
+            try:
+                while True:
+                    self._evict_expired_sync()
+                    if self._pick_next_eligible_seq() == waiter.seq:
+                        self._waiters.remove(waiter)
+                        now = time.time()
+                        lease = ScheduledLease(
+                            lease_id=uuid.uuid4().hex[:12],
+                            owner=owner,
+                            service=service,
+                            operation=operation,
+                            pool=pool,
+                            vram_mb=vram_mb,
+                            ram_mb=ram_mb,
+                            acquired_at=now,
+                            expires_at=now + ttl,
+                        )
+                        self._active_leases[lease.lease_id] = lease
+                        if pool == "ai_heavy":
+                            if service == self._last_heavy_service:
+                                self._heavy_streak += 1
+                            else:
+                                self._last_heavy_service = service
+                                self._heavy_streak = 1
+                        self._persist_state()
+                        return lease
+
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        raise TimeoutError(f"Timeout ({wait_timeout}s) aguardando recurso para {service}:{operation}")
+                    try:
+                        await asyncio.wait_for(self._cond.wait(), timeout=min(rem, 15.0))
+                    except asyncio.TimeoutError:
+                        # Acorda periodicamente para checar expiração de leases
+                        continue
+            except Exception:
+                waiter.cancelled = True
+                if waiter in self._waiters:
+                    self._waiters.remove(waiter)
+                self._cond.notify_all()
+                raise
+
+    async def release(self, lease_id: str) -> bool:
+        async with self._cond:
+            lease = self._active_leases.pop(lease_id, None)
+            if lease is None:
+                return False
+            if lease.pool == "ai_heavy":
+                self._last_heavy_service = lease.service
+                self._last_heavy_released_at = time.time()
+            self._record_lease_history(lease, status="released")
+            self._persist_state()
+            self._cond.notify_all()
+            return True
+
+    @asynccontextmanager
+    async def hold(
+        self,
+        owner: str,
+        service: str,
+        operation: str,
+        ttl_sec: int | None = None,
+        timeout_sec: float | None = None,
+    ) -> AsyncIterator[ScheduledLease]:  # type: ignore[override]
+        lease = await self.acquire(
+            owner=owner,
+            service=service,
+            operation=operation,
+            ttl_sec=ttl_sec,
+            timeout_sec=timeout_sec,
+        )
+        try:
+            yield lease
+        finally:
+            await self.release(lease.lease_id)
+
+    async def status(self) -> dict[str, Any]:
+        async with self._cond:
+            self._evict_expired_sync()
+            active = [asdict(l) for l in self._active_leases.values()]
+            used_vram = sum(l.vram_mb for l in self._active_leases.values())
+            used_ram = sum(l.ram_mb for l in self._active_leases.values())
+            pool_active = dict(Counter(l.pool for l in self._active_leases.values()))
+            waiting_pools = dict(Counter(w.pool for w in self._waiters if not w.cancelled))
+            return {
+                "busy": bool(active),
+                "waiting": len(self._waiters),
+                "current": active[0] if active else None,
+                "active": active,
+                "vram_budget_mb": self.vram_budget_mb,
+                "vram_reserved_mb": used_vram,
+                "ram_budget_mb": self.ram_budget_mb,
+                "ram_reserved_mb": used_ram,
+                "pool_limits": dict(self.pool_limits),
+                "pool_active": pool_active,
+                "waiting_by_pool": waiting_pools,
+                "last_heavy_service": self._last_heavy_service,
+                "recent": self._history[:10],
+            }

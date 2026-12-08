@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import secrets
 import shutil
 import subprocess
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Awaitable, Callable
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -17,6 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from media8_engine import (
     __version__,
     asset_curator,
+    brand_kits,
     camera_captions,
     clients,
     qa_gate,
@@ -27,13 +29,18 @@ from media8_engine import (
     wave_cutter,
 )
 from media8_engine.config import Settings, get_settings
-from media8_engine.gpu_lock import GpuLockManager, inspect_gpu, inspect_runtime_caps
+from media8_engine.gpu_lock import inspect_gpu, inspect_runtime_caps
+from media8_engine.job_queue import EngineJobQueue
 from media8_engine.mcp_gateway import create_mcp_server
+from media8_engine.scheduler import ResourceScheduler
 from media8_engine.schemas import (
+    BrandKitCreateRequest,
+    BrandKitEvolveRequest,
     CutoutRequest,
     GpuLockAcquireRequest,
     GpuLockReleaseRequest,
     IngestUrlRequest,
+    ProjectFeedbackRequest,
     PurgeTotalRequest,
     QaRequest,
     ReaAnalyzeRequest,
@@ -73,8 +80,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     from mcp.server.transport_security import TransportSecuritySettings
 
-    gpu_lock = GpuLockManager(cfg.state_dir, default_ttl_sec=cfg.gpu_lock_default_ttl_sec)
-    mcp_srv = create_mcp_server(cfg, gpu_lock)
+    gpu_lock = ResourceScheduler(
+        cfg.state_dir,
+        default_ttl_sec=cfg.gpu_lock_default_ttl_sec,
+        default_acquire_timeout_sec=cfg.scheduler_acquire_timeout_sec,
+        vram_budget_mb=cfg.scheduler_vram_budget_mb,
+        ram_budget_mb=cfg.scheduler_ram_budget_mb,
+        max_ai_heavy=cfg.scheduler_max_ai_heavy,
+        max_ai_light=cfg.scheduler_max_ai_light,
+        max_render_hf=cfg.scheduler_max_render_hf,
+        max_nvenc_fast=cfg.scheduler_max_nvenc_fast,
+        max_heavy_streak=cfg.scheduler_max_heavy_streak,
+    )
+    job_queue = EngineJobQueue(cfg.state_dir)
+    mcp_srv = create_mcp_server(cfg, gpu_lock, job_queue=job_queue)
     mcp_app = mcp_srv.streamable_http_app(
         streamable_http_path="/",
         json_response=True,
@@ -85,8 +104,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        async with mcp_srv.session_manager.run():
-            yield
+        try:
+            async with mcp_srv.session_manager.run():
+                yield
+        finally:
+            await job_queue.shutdown()
 
     app = FastAPI(
         title="Media8 Engine — Orchestrator, Scene Builder, QA OCR GPU & MCP Gateway",
@@ -145,11 +167,56 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def satellites_health():
         return await clients.probe_satellites(cfg)
 
-    # ---------------- GPU Lock ----------------
+    # ---------------- GPU Lock / Scheduler & Async Job Queue ----------------
+
+    async def _run_or_enqueue(
+        async_job: bool,
+        batch_id: str | None,
+        project_id: str | None,
+        operation: str,
+        coro_fn: Callable[[], Awaitable[object]],
+    ):
+        if async_job:
+            ticket = job_queue.submit_async(coro_fn, project_id=project_id, operation=operation, batch_id=batch_id)
+            return JSONResponse(status_code=202, content=ticket)
+        return await coro_fn()
 
     @app.get("/v1/gpu-lock", dependencies=[Depends(require_api_key)])
+    @app.get("/v1/scheduler", dependencies=[Depends(require_api_key)])
     async def get_gpu_lock():
         return await gpu_lock.status()
+
+    @app.get("/v1/jobs", dependencies=[Depends(require_api_key)])
+    def list_engine_jobs(
+        batch_id: str | None = Query(default=None),
+        project_id: str | None = Query(default=None),
+        job_status: str | None = Query(default=None, alias="status"),
+        limit: int = Query(default=50, ge=1, le=500),
+    ):
+        return {"jobs": job_queue.list_jobs(batch_id=batch_id, project_id=project_id, status=job_status, limit=limit)}
+
+    @app.get("/v1/jobs/{job_id}", dependencies=[Depends(require_api_key)])
+    def get_engine_job(job_id: str):
+        rec = job_queue.get_job(job_id)
+        if not rec:
+            raise HTTPException(status_code=404, detail=f"Job não encontrado: {job_id}")
+        return rec
+
+    @app.get("/v1/batches/{batch_id}", dependencies=[Depends(require_api_key)])
+    def get_engine_batch(batch_id: str):
+        try:
+            return job_queue.get_batch_summary(batch_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/v1/jobs/{job_id}/cancel", dependencies=[Depends(require_api_key)])
+    def cancel_engine_job(job_id: str):
+        try:
+            return job_queue.cancel_job(job_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.post("/v1/gpu-lock/acquire", dependencies=[Depends(require_api_key)])
     async def acquire_gpu_lock(req: GpuLockAcquireRequest):
@@ -308,44 +375,65 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.post("/v1/projects/{project_id}/wave-cut", dependencies=[Depends(require_api_key)])
-    async def project_wave_cut(project_id: str, req: WaveCutRequest):
+    async def project_wave_cut(
+        project_id: str,
+        req: WaveCutRequest,
+        async_job: bool = Query(default=False),
+        batch_id: str | None = Query(default=None),
+    ):
         _validate_id(project_id)
-        async with gpu_lock.hold(owner="http", service="media8-wave", operation=f"wave_cut:{project_id}"):
-            return wave_cutter.run_wave_cut(
-                cfg,
-                project_id,
-                req.edl_manual,
-                grade=req.grade,
-                limiar=req.limiar,
-                crf=req.crf,
-                fps=req.fps,
-            )
+
+        async def _work():
+            async with gpu_lock.hold(owner="http", service="media8-wave", operation=f"wave_cut:{project_id}"):
+                return await asyncio.to_thread(
+                    wave_cutter.run_wave_cut,
+                    cfg,
+                    project_id,
+                    req.edl_manual,
+                    grade=req.grade,
+                    limiar=req.limiar,
+                    crf=req.crf,
+                    fps=req.fps,
+                )
+
+        return await _run_or_enqueue(async_job, batch_id, project_id, "wave_cut", _work)
 
     @app.post("/v1/projects/{project_id}/transcribe", dependencies=[Depends(require_api_key)])
-    async def project_transcribe(project_id: str, req: TranscribeProjectRequest):
+    async def project_transcribe(
+        project_id: str,
+        req: TranscribeProjectRequest,
+        async_job: bool = Query(default=False),
+        batch_id: str | None = Query(default=None),
+    ):
         _validate_id(project_id)
         proj = cfg.projects_dir / project_id
         target = _resolve_within(proj, req.source_rel)
-        res = await clients.transcribe_via_whisperx(
-            cfg,
-            gpu_lock,
-            server_path=target,
-            language=req.language,
-            model=req.model,
-            diarize=req.diarize,
-            align=req.align,
-        )
-        out = proj / "recipe" / "whisperx.json"
-        out.parent.mkdir(parents=True, exist_ok=True)
-        import json
-        out.write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
-        wave_align = None
-        if req.align_wave and (res.get("words") or res.get("segments")) and target.is_file():
-            try:
-                wave_align = wave_cutter.run_word_wave_align(cfg, project_id, source_rel=req.source_rel)
-            except Exception as exc:
-                wave_align = {"error": str(exc)}
-        return {"project_id": project_id, "saved_to": str(out), "word_wave_align": wave_align, **res}
+
+        async def _work():
+            res = await clients.transcribe_via_whisperx(
+                cfg,
+                gpu_lock,
+                server_path=target,
+                language=req.language,
+                model=req.model,
+                diarize=req.diarize,
+                align=req.align,
+            )
+            out = proj / "recipe" / "whisperx.json"
+            out.parent.mkdir(parents=True, exist_ok=True)
+            import json
+            out.write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
+            wave_align = None
+            if req.align_wave and (res.get("words") or res.get("segments")) and target.is_file():
+                try:
+                    wave_align = await asyncio.to_thread(
+                        wave_cutter.run_word_wave_align, cfg, project_id, source_rel=req.source_rel
+                    )
+                except Exception as exc:
+                    wave_align = {"error": str(exc)}
+            return {"project_id": project_id, "saved_to": str(out), "word_wave_align": wave_align, **res}
+
+        return await _run_or_enqueue(async_job, batch_id, project_id, "transcribe", _work)
 
     @app.get("/v1/projects/{project_id}/words", dependencies=[Depends(require_api_key)])
     def get_project_words(
@@ -402,85 +490,166 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return FileResponse(p, media_type="image/jpeg")
 
     @app.post("/v1/projects/{project_id}/assets/slice-broll", dependencies=[Depends(require_api_key)])
-    def slice_broll(project_id: str, req: SliceBrollRequest):
+    async def slice_broll(
+        project_id: str,
+        req: SliceBrollRequest,
+        async_job: bool = Query(default=False),
+        batch_id: str | None = Query(default=None),
+    ):
         _validate_id(project_id)
         proj = cfg.projects_dir / project_id
         src = _resolve_within(cfg.m8_studio_data, req.source_rel_or_abs) if Path(req.source_rel_or_abs).is_absolute() else _resolve_within(proj, req.source_rel_or_abs)
-        return asset_curator.slice_continuous_broll(
-            cfg,
-            project_id,
-            source_path=src,
-            start=req.start,
-            duration=req.duration,
-            output_name=req.output_name,
-            width=req.width,
-            fps=req.fps,
-        )
+
+        async def _work():
+            async with gpu_lock.hold(owner="http", service="nvenc-fast", operation=f"slice_broll:{project_id}"):
+                return await asyncio.to_thread(
+                    asset_curator.slice_continuous_broll,
+                    cfg,
+                    project_id,
+                    source_path=src,
+                    start=req.start,
+                    duration=req.duration,
+                    output_name=req.output_name,
+                    width=req.width,
+                    fps=req.fps,
+                )
+
+        return await _run_or_enqueue(async_job, batch_id, project_id, "slice_broll", _work)
 
     @app.post("/v1/projects/{project_id}/cutout", dependencies=[Depends(require_api_key)])
-    async def cutout_25d(project_id: str, req: CutoutRequest):
+    async def cutout_25d(
+        project_id: str,
+        req: CutoutRequest,
+        async_job: bool = Query(default=False),
+        batch_id: str | None = Query(default=None),
+    ):
         _validate_id(project_id)
         proj = cfg.projects_dir / project_id
         src = _resolve_within(proj, req.source_rel)
-        clip_tmp = proj / "derived" / "cutouts" / f".src_{Path(req.output_name).stem}.mp4"
-        clip_tmp.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            subprocess.run(
-                ["ffmpeg", "-v", "error", "-y", "-ss", f"{req.start:.3f}", "-i", str(src), "-t", f"{req.duration:.3f}",
-                 "-c:v", "h264_nvenc" if cfg.media8_use_nvenc else "libx264", "-preset", "p4" if cfg.media8_use_nvenc else "veryfast",
-                 "-an", "-pix_fmt", "yuv420p", str(clip_tmp)],
-                check=True,
-            )
-            ext = ".webm" if req.profile == "webm-alpha" else ".mov"
-            out_name = req.output_name if req.output_name.endswith(ext) else f"{req.output_name}{ext}"
-            out_file = proj / "derived" / "cutouts" / out_name
-            res = await clients.cutout_via_bgremover(
-                cfg,
-                gpu_lock,
-                clip_path=clip_tmp,
-                out_path=out_file,
-                mode=req.mode,
-                prompts=req.prompts,
-                exclude_prompts=req.exclude_prompts,
-                points=req.points,
-                profile=req.profile,
-                feather_px=req.feather_px,
-                morph_close_px=req.morph_close_px,
-                fill_holes_max_area=req.fill_holes_max_area,
-            )
-            hf_cutouts = proj / "hf" / "assets" / "cutouts"
-            hf_cutouts.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(out_file, hf_cutouts / out_name)
-            return {**res, "hf_asset": f"assets/cutouts/{out_name}"}
-        finally:
-            clip_tmp.unlink(missing_ok=True)
+
+        async def _work():
+            clip_tmp = proj / "derived" / "cutouts" / f".src_{Path(req.output_name).stem}.mp4"
+            clip_tmp.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                await asyncio.to_thread(
+                    subprocess.run,
+                    ["ffmpeg", "-v", "error", "-y", "-ss", f"{req.start:.3f}", "-i", str(src), "-t", f"{req.duration:.3f}",
+                     "-c:v", "h264_nvenc" if cfg.media8_use_nvenc else "libx264", "-preset", "p4" if cfg.media8_use_nvenc else "veryfast",
+                     "-an", "-pix_fmt", "yuv420p", str(clip_tmp)],
+                    check=True,
+                )
+                ext = ".webm" if req.profile == "webm-alpha" else ".mov"
+                out_name = req.output_name if req.output_name.endswith(ext) else f"{req.output_name}{ext}"
+                out_file = proj / "derived" / "cutouts" / out_name
+                res = await clients.cutout_via_bgremover(
+                    cfg,
+                    gpu_lock,
+                    clip_path=clip_tmp,
+                    out_path=out_file,
+                    mode=req.mode,
+                    prompts=req.prompts,
+                    exclude_prompts=req.exclude_prompts,
+                    points=req.points,
+                    profile=req.profile,
+                    feather_px=req.feather_px,
+                    morph_close_px=req.morph_close_px,
+                    fill_holes_max_area=req.fill_holes_max_area,
+                )
+                hf_cutouts = proj / "hf" / "assets" / "cutouts"
+                hf_cutouts.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(out_file, hf_cutouts / out_name)
+                return {**res, "hf_asset": f"assets/cutouts/{out_name}"}
+            finally:
+                clip_tmp.unlink(missing_ok=True)
+
+        return await _run_or_enqueue(async_job, batch_id, project_id, "cutout", _work)
 
     @app.post("/v1/ingest-url", dependencies=[Depends(require_api_key)])
-    async def ingest_url_endpoint(req: IngestUrlRequest):
-        return await url_ingest.handle_ingest_url(cfg, gpu_lock, req)
+    async def ingest_url_endpoint(
+        req: IngestUrlRequest,
+        async_job: bool = Query(default=False),
+        batch_id: str | None = Query(default=None),
+    ):
+        if async_job and req.intent == "return":
+            raise HTTPException(status_code=400, detail="intent='return' devolve stream MP4 direto e não suporta async_job=true.")
+
+        async def _work():
+            return await url_ingest.handle_ingest_url(cfg, gpu_lock, req)
+
+        return await _run_or_enqueue(async_job, batch_id, req.project_id, f"ingest_url:{req.intent}", _work)
 
     # ---------------- REA-Video Reference Proxy & Biblioteca ----------------
 
     @app.post("/v1/rea/analyze", dependencies=[Depends(require_api_key)])
-    async def rea_analyze(req: ReaAnalyzeRequest):
+    async def rea_analyze(
+        req: ReaAnalyzeRequest,
+        async_job: bool = Query(default=False),
+        batch_id: str | None = Query(default=None),
+    ):
         try:
             target = transfer.resolve_rea_target(
                 cfg, server_path=req.server_path, project_id=req.project_id, rel_path=req.rel_path
             )
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
-        return await clients.analyze_reference_via_rea(
-            cfg, gpu_lock, server_path=target, lang=req.lang, ocr=req.ocr, stems=req.stems, packaging=req.packaging
-        )
+
+        async def _work():
+            return await clients.analyze_reference_via_rea(
+                cfg, gpu_lock, server_path=target, lang=req.lang, ocr=req.ocr, stems=req.stems, packaging=req.packaging
+            )
+
+        return await _run_or_enqueue(async_job, batch_id, req.project_id, "rea_analyze", _work)
 
     @app.get("/v1/library/brand-kits", dependencies=[Depends(require_api_key)])
     def list_brand_kits():
-        return {"brand_kits": scene_builder.list_brand_kits(cfg)}
+        return {"brand_kits": brand_kits.list_brand_kits(cfg)}
+
+    @app.post("/v1/library/brand-kits", dependencies=[Depends(require_api_key)])
+    def create_brand_kit(req: BrandKitCreateRequest):
+        try:
+            return brand_kits.create_brand_kit(cfg, req.model_dump())
+        except FileExistsError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/v1/library/brand-kits/{kit_id}", dependencies=[Depends(require_api_key)])
     def get_brand_kit(kit_id: str):
         try:
-            return scene_builder.get_brand_kit_detail(cfg, kit_id)
+            return brand_kits.get_brand_kit_detail(cfg, kit_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.patch("/v1/library/brand-kits/{kit_id}", dependencies=[Depends(require_api_key)])
+    def evolve_brand_kit(kit_id: str, req: BrandKitEvolveRequest):
+        try:
+            return brand_kits.evolve_brand_kit(cfg, kit_id, req.model_dump())
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/v1/projects/{project_id}/feedback", dependencies=[Depends(require_api_key)])
+    def get_project_feedback(project_id: str):
+        _validate_id(project_id)
+        try:
+            return brand_kits.list_project_feedback(cfg, project_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/v1/projects/{project_id}/feedback", dependencies=[Depends(require_api_key)])
+    def post_project_feedback(project_id: str, req: ProjectFeedbackRequest):
+        _validate_id(project_id)
+        try:
+            return brand_kits.record_project_feedback(cfg, project_id, req.model_dump())
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
@@ -501,32 +670,50 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @app.post("/v1/projects/{project_id}/render", dependencies=[Depends(require_api_key)])
-    async def render_project(project_id: str, req: RenderRequest):
+    async def render_project(
+        project_id: str,
+        req: RenderRequest,
+        async_job: bool = Query(default=False),
+        batch_id: str | None = Query(default=None),
+    ):
         _validate_id(project_id)
         proj = cfg.projects_dir / project_id
-        raw_out = proj / "renders" / f"raw_{req.output_name}"
-        render_res = await clients.render_project_via_hf(
-            cfg, gpu_lock, project_hf_dir=proj / "hf", output_mp4=raw_out, quality=req.quality, fps=req.fps, gpu=req.gpu
-        )
-        final_out = proj / "renders" / req.output_name
-        if req.soundtrack_path:
-            trk = _resolve_within(cfg.m8_studio_data, req.soundtrack_path)
-            qa_gate.mix_soundtrack(cfg, project_id, input_video=raw_out, track_path=trk, output_video=final_out)
-        else:
-            shutil.copy2(raw_out, final_out)
-        qa_res = None
-        if req.run_qa:
-            async with gpu_lock.hold(owner="http", service="media8-qa", operation=f"portao:{project_id}"):
-                qa_res = qa_gate.run_portao_qa(cfg, project_id, video_path=final_out, ajustar_volume=True)
-        return {"render": render_res, "final_mp4": str(final_out), "qa": qa_res}
+
+        async def _work():
+            raw_out = proj / "renders" / f"raw_{req.output_name}"
+            render_res = await clients.render_project_via_hf(
+                cfg, gpu_lock, project_hf_dir=proj / "hf", output_mp4=raw_out, quality=req.quality, fps=req.fps, gpu=req.gpu
+            )
+            final_out = proj / "renders" / req.output_name
+            if req.soundtrack_path:
+                trk = _resolve_within(cfg.m8_studio_data, req.soundtrack_path)
+                await asyncio.to_thread(qa_gate.mix_soundtrack, cfg, project_id, input_video=raw_out, track_path=trk, output_video=final_out)
+            else:
+                shutil.copy2(raw_out, final_out)
+            qa_res = None
+            if req.run_qa:
+                async with gpu_lock.hold(owner="http", service="media8-qa", operation=f"portao:{project_id}"):
+                    qa_res = await asyncio.to_thread(qa_gate.run_portao_qa, cfg, project_id, video_path=final_out, ajustar_volume=True)
+            return {"render": render_res, "final_mp4": str(final_out), "qa": qa_res}
+
+        return await _run_or_enqueue(async_job, batch_id, project_id, "render", _work)
 
     @app.post("/v1/projects/{project_id}/qa", dependencies=[Depends(require_api_key)])
-    async def project_qa(project_id: str, req: QaRequest):
+    async def project_qa(
+        project_id: str,
+        req: QaRequest,
+        async_job: bool = Query(default=False),
+        batch_id: str | None = Query(default=None),
+    ):
         _validate_id(project_id)
         proj = cfg.projects_dir / project_id
         target = _resolve_within(proj, req.video_rel)
-        async with gpu_lock.hold(owner="http", service="media8-qa", operation=f"portao:{project_id}"):
-            return qa_gate.run_portao_qa(cfg, project_id, video_path=target, fps=req.fps, ajustar_volume=req.ajustar_volume)
+
+        async def _work():
+            async with gpu_lock.hold(owner="http", service="media8-qa", operation=f"portao:{project_id}"):
+                return await asyncio.to_thread(qa_gate.run_portao_qa, cfg, project_id, video_path=target, fps=req.fps, ajustar_volume=req.ajustar_volume)
+
+        return await _run_or_enqueue(async_job, batch_id, project_id, "qa", _work)
 
     # Streamable HTTP MCP endpoint (/mcp)
     app.mount("/mcp", mcp_app)

@@ -117,3 +117,47 @@ class IngestUrlRequest(BaseModel):
     max_height: int | None = Field(default=None, ge=240, le=2160)
     normalize_h264: bool = True
     prepare_broll: bool = True
+
+
+class BrandKitCreateRequest(BaseModel):
+    id: str = Field(..., min_length=2, max_length=63)
+    name: str = Field(..., min_length=2)
+    inherits: str | None = "padrao-ouro-v2"
+    aspect: Literal["9:16", "16:9", "1:1"] = "9:16"
+    colors: dict[str, Any] = Field(default_factory=dict)
+    fonts: dict[str, Any] = Field(default_factory=dict)
+    rules: dict[str, Any] = Field(default_factory=dict)
+    grade_preset: str = "natural"
+    third_party_voice: dict[str, Any] | None = None
+    editorial_directives: list[str] = Field(default_factory=list)
+    avoid_rules: list[str] = Field(default_factory=list)
+    reference_sources: list[dict[str, Any]] = Field(default_factory=list)
+    source_project: str | None = None
+    reason: str = "Criação inicial via briefing/referência"
+    overwrite: bool = False
+
+
+class BrandKitEvolveRequest(BaseModel):
+    name: str | None = None
+    colors: dict[str, Any] = Field(default_factory=dict)
+    fonts: dict[str, Any] = Field(default_factory=dict)
+    rules: dict[str, Any] = Field(default_factory=dict)
+    grade_preset: str | None = None
+    third_party_voice: dict[str, Any] | None = None
+    add_editorial_directives: list[str] = Field(default_factory=list)
+    add_avoid_rules: list[str] = Field(default_factory=list)
+    add_reference_sources: list[dict[str, Any]] = Field(default_factory=list)
+    source_project: str | None = None
+    reason: str = "Evolução incremental por revisão"
+    allow_base_edit: bool = False
+
+
+class ProjectFeedbackRequest(BaseModel):
+    note: str = Field(..., min_length=2)
+    scope: Literal["project", "brand_kit", "house"] = "project"
+    rule_patch: dict[str, Any] = Field(default_factory=dict)
+    add_editorial_directives: list[str] = Field(default_factory=list)
+    add_avoid_rules: list[str] = Field(default_factory=list)
+    apply_override: bool = True
+    promote_to_brand_kit: str | None = None
+    allow_base_edit: bool = False

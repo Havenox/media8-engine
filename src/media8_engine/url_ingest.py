@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
@@ -219,7 +220,8 @@ async def handle_ingest_url(
         finally:
             await stack.aclose()
 
-        prep_res = asset_curator.prepare_broll_asset(
+        prep_res = await asyncio.to_thread(
+            asset_curator.prepare_broll_asset,
             settings,
             project_id,
             source_path=tmp_mp4,
