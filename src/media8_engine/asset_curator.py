@@ -194,9 +194,9 @@ def slice_continuous_broll(
     hf_dst = hf_stock / safe_name
 
     enc = (
-        ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "18", "-pix_fmt", "yuv420p"]
+        ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "18", "-g", "12", "-bf", "2", "-pix_fmt", "yuv420p"]
         if settings.media8_use_nvenc
-        else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p"]
+        else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-g", "12", "-pix_fmt", "yuv420p"]
     )
     cmd = [
         "ffmpeg", "-v", "error", "-y", "-ss", f"{max(0.0, start):.3f}", "-i", str(source_path),
@@ -208,7 +208,7 @@ def slice_continuous_broll(
         cmd_cpu = [
             "ffmpeg", "-v", "error", "-y", "-ss", f"{max(0.0, start):.3f}", "-i", str(source_path),
             "-t", f"{duration:.3f}", "-an", "-vf", f"scale={width}:-2:flags=lanczos,fps={fps}",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(dst),
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-g", "12", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(dst),
         ]
         subprocess.run(cmd_cpu, check=True)
     elif proc.returncode != 0:

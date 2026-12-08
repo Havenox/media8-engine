@@ -234,10 +234,11 @@ def _render_bw_quote(sc: dict[str, Any], kit: dict[str, Any], sid: str, dur: flo
     cap_txt = colors.get("caption_text", "#F7F4EE")
     warn = colors.get("warn", "#FF7E6B")
     extra_css = f"""
+    .top-scrim {{ height: 480px; background: linear-gradient(180deg, rgba(10,9,7,0.84) 0%, rgba(10,9,7,0.42) 55%, rgba(10,9,7,0) 100%); }}
     #cycle-wrap {{ position: absolute; left: 145px; top: 245px; width: 790px; height: 260px; z-index: 4; pointer-events: none; opacity: 0; }}
-    .c-node {{ position: absolute; font-size: 34px; line-height: 1.15; color: {cap_txt}; text-shadow: 0 6px 22px rgba(0,0,0,0.96); opacity: 0; }}
+    .c-node {{ position: absolute; font-size: 34px; line-height: 1.15; color: {cap_txt}; text-shadow: 0 6px 22px rgba(0,0,0,0.98), 0 2px 6px rgba(0,0,0,1); opacity: 0; }}
     .c-node .ital {{ font-family: 'TimesBoldItalic', serif; font-style: italic; color: {accent}; font-size: 42px; }}
-    .c-node.err {{ color: {warn}; text-align: center; width: 100%; left: 0; top: 120px; font-size: 38px; }}
+    .c-node.err {{ color: {warn}; text-align: center; width: 100%; left: 0; top: 120px; font-size: 40px; text-shadow: 0 4px 20px rgba(0,0,0,0.98), 0 1px 6px rgba(0,0,0,1); }}
     #c-svg {{ position: absolute; left: 0; top: 0; width: 790px; height: 260px; }}
     #c-arc1, #c-arc2 {{ fill: none; stroke: {accent}; stroke-width: 2.8; stroke-linecap: round; stroke-dasharray: 280; stroke-dashoffset: 280; opacity: 0.85; }}
     #punch-box {{ position: absolute; left: 145px; top: 1215px; width: 790px; text-align: center; font-size: 62px; line-height: 1.14; color: {cap_txt}; z-index: 5; opacity: 0; text-shadow: 0 8px 30px rgba(0,0,0,0.96); }}
