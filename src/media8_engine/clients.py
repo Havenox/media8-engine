@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import AsyncExitStack
 import hashlib
 import json
 from pathlib import Path
@@ -11,6 +12,24 @@ import httpx
 
 from media8_engine.config import Settings
 from media8_engine.gpu_lock import GpuLockManager
+
+
+class DownloaderProxyError(Exception):
+    """Propaga erro semântico do m8-media-downloader ao cliente HTTP/MCP."""
+
+    def __init__(
+        self,
+        *,
+        status_code: int,
+        error_code: str,
+        detail: str,
+        retryable: bool = False,
+    ) -> None:
+        super().__init__(detail)
+        self.status_code = status_code
+        self.error_code = error_code
+        self.detail = detail
+        self.retryable = retryable
 
 
 def _headers(api_key: str = "", bearer: str = "") -> dict[str, str]:
@@ -29,6 +48,7 @@ async def probe_satellites(settings: Settings) -> dict[str, Any]:
         "rea_video": (settings.rea_video_url, {}),
         "hf_studio": (settings.hf_studio_url, {}),
         "hf_renderer": (settings.hf_renderer_url, {}),
+        "downloader": (settings.downloader_url, _headers(api_key=settings.downloader_api_key)),
     }
     out: dict[str, Any] = {}
     async with httpx.AsyncClient(timeout=3.0) as client:
@@ -275,3 +295,118 @@ async def render_project_via_hf(
         "perf": completed_evt.get("perf"),
         "gpu": gpu,
     }
+
+
+def _raise_downloader_error(resp: httpx.Response, raw_body: bytes | None = None) -> None:
+    text = raw_body.decode("utf-8", errors="replace") if raw_body is not None else resp.text
+    try:
+        payload = json.loads(text)
+    except Exception:
+        payload = {}
+    raise DownloaderProxyError(
+        status_code=resp.status_code,
+        error_code=str(payload.get("error_code") or f"HTTP_{resp.status_code}"),
+        detail=str(payload.get("detail") or text[:300] or f"Downloader HTTP {resp.status_code}"),
+        retryable=bool(payload.get("retryable", False)),
+    )
+
+
+async def inspect_url_via_downloader(settings: Settings, *, url: str) -> dict[str, Any]:
+    headers = _headers(api_key=settings.downloader_api_key)
+    try:
+        async with httpx.AsyncClient(timeout=90.0) as client:
+            r = await client.post(
+                f"{settings.downloader_url.rstrip('/')}/v1/inspect",
+                json={"url": url},
+                headers=headers,
+            )
+            if not r.is_success:
+                _raise_downloader_error(r)
+            return r.json()
+    except DownloaderProxyError:
+        raise
+    except httpx.HTTPError as exc:
+        raise DownloaderProxyError(
+            status_code=503,
+            error_code="DOWNLOADER_UNAVAILABLE",
+            detail=f"m8-media-downloader indisponível: {exc}",
+            retryable=True,
+        ) from exc
+
+
+async def open_downloader_stream(
+    settings: Settings,
+    *,
+    url: str,
+    max_height: int | None = None,
+    normalize_h264: bool = True,
+) -> tuple[AsyncExitStack, httpx.Response]:
+    """Abre stream no m8-media-downloader validando status antes de iniciar repasse."""
+    headers = _headers(api_key=settings.downloader_api_key)
+    payload: dict[str, Any] = {"url": url, "normalize_h264": normalize_h264}
+    if max_height is not None:
+        payload["max_height"] = max_height
+
+    stack = AsyncExitStack()
+    try:
+        client = await stack.enter_async_context(httpx.AsyncClient(timeout=httpx.Timeout(connect=10.0, read=600.0, write=30.0, pool=10.0)))
+        resp = await stack.enter_async_context(
+            client.stream("POST", f"{settings.downloader_url.rstrip('/')}/v1/download", json=payload, headers=headers)
+        )
+        if not resp.is_success:
+            body = await resp.aread()
+            _raise_downloader_error(resp, body)
+        return stack, resp
+    except DownloaderProxyError:
+        await stack.aclose()
+        raise
+    except httpx.HTTPError as exc:
+        await stack.aclose()
+        raise DownloaderProxyError(
+            status_code=503,
+            error_code="DOWNLOADER_UNAVAILABLE",
+            detail=f"m8-media-downloader indisponível: {exc}",
+            retryable=True,
+        ) from exc
+
+
+async def analyze_file_via_rea(
+    settings: Settings,
+    gpu_lock: GpuLockManager,
+    *,
+    file_path: Path,
+    lang: str = "en",
+    ocr: bool = True,
+    stems: bool = True,
+    packaging: bool = True,
+) -> dict[str, Any]:
+    """Envia MP4 efêmero via multipart para o rea-video sob GPU Lock e garante DELETE do job no finally."""
+    cfg_obj = {
+        "lang": lang,
+        "ocr": ocr,
+        "stems": stems,
+        "packaging": packaging,
+        "engine": "hyperframes",
+    }
+    headers = _headers(api_key=settings.rea_video_api_key)
+    job_id: str | None = None
+    async with gpu_lock.hold(owner="media8-engine", service="rea-video", operation=f"decompose:{file_path.name}"):
+        async with httpx.AsyncClient(timeout=900.0) as client:
+            try:
+                with file_path.open("rb") as fh:
+                    r = await client.post(
+                        f"{settings.rea_video_url.rstrip('/')}/v1/decompose?wait=true",
+                        files={"file": (file_path.name, fh, "video/mp4")},
+                        data={"config": json.dumps(cfg_obj)},
+                        headers=headers,
+                    )
+                    r.raise_for_status()
+                    data = r.json()
+                    job_id = data.get("job_id")
+                    return data
+            finally:
+                if job_id:
+                    try:
+                        await client.delete(f"{settings.rea_video_url.rstrip('/')}/v1/jobs/{job_id}", headers=headers)
+                    except Exception:
+                        pass

@@ -9,9 +9,10 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from media8_engine import asset_curator, camera_captions, clients, qa_gate, scene_builder, storage_manager, transfer, wave_cutter
+from media8_engine import asset_curator, camera_captions, clients, qa_gate, scene_builder, storage_manager, transfer, url_ingest, wave_cutter
 from media8_engine.config import Settings
 from media8_engine.gpu_lock import GpuLockManager, inspect_gpu, inspect_runtime_caps
+from media8_engine.schemas import IngestUrlRequest
 
 
 def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager) -> MCPServer:
@@ -262,5 +263,34 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager) -> MCPServer
     def m8_sfx_types_list() -> str:
         """Lista os 21 tipos de SFX suportados por plano_sfx e trilhas musicais disponíveis."""
         return json.dumps(camera_captions.list_sfx_library(settings), ensure_ascii=False, indent=2)
+
+    @mcp.tool()
+    async def m8_ingest_url(
+        url: str,
+        intent: str = "inspect",
+        project_id: str | None = None,
+        target_name: str | None = None,
+        subdir: str = "",
+        overwrite: bool = False,
+        lang: str = "en",
+        max_height: int | None = None,
+        prepare_broll: bool = True,
+    ) -> str:
+        """Baixa ou inspeciona vídeo via m8-media-downloader (zero lixo em tmpfs) conforme intent: inspect, rea_analyze, save_inbox, save_reference ou save_asset. Para retorno binário ao PC local use CLI m8 ingest-url --intent return."""
+        if intent == "return":
+            raise ValueError("intent='return' devolve MP4 binário por streaming; use CLI `m8 ingest-url --intent return --out arquivo.mp4` ou POST /v1/ingest-url.")
+        req = IngestUrlRequest(
+            url=url,
+            intent=intent,  # type: ignore[arg-type]
+            project_id=project_id,
+            target_name=target_name,
+            subdir=subdir,
+            overwrite=overwrite,
+            lang=lang,  # type: ignore[arg-type]
+            max_height=max_height,
+            prepare_broll=prepare_broll,
+        )
+        res = await url_ingest.handle_ingest_url(settings, gpu_lock, req)
+        return json.dumps(res, ensure_ascii=False, indent=2)
 
     return mcp

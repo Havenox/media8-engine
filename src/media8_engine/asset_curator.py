@@ -167,6 +167,84 @@ def build_contact_sheet(
     }
 
 
+def encode_broll_gop12(
+    settings: Settings,
+    *,
+    source_path: Path,
+    dest_path: Path,
+    width: int = 1080,
+    fps: int = 30,
+    start: float | None = None,
+    duration: float | None = None,
+) -> None:
+    """Codifica clip de B-roll mudo em MP4 H.264/yuv420p com -g 12 (NVENC + fallback CPU)."""
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    trim_args: list[str] = []
+    if start is not None:
+        trim_args.extend(["-ss", f"{max(0.0, start):.3f}"])
+    in_args = [*trim_args, "-i", str(source_path)]
+    if duration is not None:
+        in_args.extend(["-t", f"{duration:.3f}"])
+
+    vf = f"scale='min({width},iw)':-2:flags=lanczos,fps={fps}"
+    common_tail = ["-an", "-vf", vf]
+    enc_nvenc = ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "18", "-g", "12", "-bf", "2", "-pix_fmt", "yuv420p"]
+    enc_cpu = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-g", "12", "-pix_fmt", "yuv420p"]
+
+    def _run(enc: list[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", *in_args, *common_tail, *enc, "-movflags", "+faststart", str(dest_path)],
+            capture_output=True,
+            text=True,
+        )
+
+    if settings.media8_use_nvenc:
+        proc = _run(enc_nvenc)
+        if proc.returncode == 0:
+            return
+    proc_cpu = _run(enc_cpu)
+    if proc_cpu.returncode != 0:
+        raise RuntimeError(f"FFmpeg falhou preparando B-roll: {proc_cpu.stderr[-1000:]}")
+
+
+def prepare_broll_asset(
+    settings: Settings,
+    project_id: str,
+    *,
+    source_path: Path,
+    output_name: str,
+    width: int = 1080,
+    fps: int = 30,
+    reencode_gop12: bool = True,
+) -> dict[str, Any]:
+    """Salva um B-roll inteiro em derived/brolls/ (e copia para hf/assets/stock/) pronto p/ hf-renderer."""
+    proj = settings.projects_dir / project_id
+    out_dir = proj / "derived" / "brolls"
+    hf_stock = proj / "hf" / "assets" / "stock"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    hf_stock.mkdir(parents=True, exist_ok=True)
+
+    safe_name = Path(output_name).name
+    if not safe_name.endswith(".mp4"):
+        safe_name += ".mp4"
+    dst = out_dir / safe_name
+    hf_dst = hf_stock / safe_name
+
+    if reencode_gop12:
+        encode_broll_gop12(settings, source_path=source_path, dest_path=dst, width=width, fps=fps)
+    else:
+        shutil.copy2(source_path, dst)
+
+    shutil.copy2(dst, hf_dst)
+    return {
+        "project_id": project_id,
+        "broll": str(dst),
+        "rel_path": f"derived/brolls/{safe_name}",
+        "hf_asset": f"assets/stock/{safe_name}",
+        "size_mb": round(dst.stat().st_size / (1024 * 1024), 2),
+    }
+
+
 def slice_continuous_broll(
     settings: Settings,
     project_id: str,
@@ -193,27 +271,15 @@ def slice_continuous_broll(
     dst = out_dir / safe_name
     hf_dst = hf_stock / safe_name
 
-    enc = (
-        ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "18", "-g", "12", "-bf", "2", "-pix_fmt", "yuv420p"]
-        if settings.media8_use_nvenc
-        else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-g", "12", "-pix_fmt", "yuv420p"]
+    encode_broll_gop12(
+        settings,
+        source_path=source_path,
+        dest_path=dst,
+        width=width,
+        fps=fps,
+        start=start,
+        duration=duration,
     )
-    cmd = [
-        "ffmpeg", "-v", "error", "-y", "-ss", f"{max(0.0, start):.3f}", "-i", str(source_path),
-        "-t", f"{duration:.3f}", "-an", "-vf", f"scale={width}:-2:flags=lanczos,fps={fps}",
-        *enc, "-movflags", "+faststart", str(dst),
-    ]
-    proc = subprocess.run(cmd, capture_output=True, text=True)
-    if proc.returncode != 0 and settings.media8_use_nvenc:
-        cmd_cpu = [
-            "ffmpeg", "-v", "error", "-y", "-ss", f"{max(0.0, start):.3f}", "-i", str(source_path),
-            "-t", f"{duration:.3f}", "-an", "-vf", f"scale={width}:-2:flags=lanczos,fps={fps}",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-g", "12", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(dst),
-        ]
-        subprocess.run(cmd_cpu, check=True)
-    elif proc.returncode != 0:
-        raise RuntimeError(f"FFmpeg falhou fatiando B-roll: {proc.stderr[-1000:]}")
-
     shutil.copy2(dst, hf_dst)
     return {
         "project_id": project_id,

@@ -25,12 +25,15 @@ class Settings(BaseSettings):
     hf_studio_url: str = "http://localhost:3010"
     hf_renderer_url: str = "http://host.docker.internal:9847"
     hf_renderer_token: str = ""
+    downloader_url: str = "http://m8-media-downloader:8790"
+    downloader_api_key: str = ""
 
     # Diretórios internos
     m8_studio_data: Path = Path("/data/m8studio")
     jobs_dir: Path = Path("/data/jobs")
     state_dir: Path = Path("/data/state")
     vendor_helpers_dir: Path = Path("/app/vendor_helpers")
+    ingest_tmp_dir: Path = Path("/tmp/m8-ingest")
 
     # Storage Tiering backend agnóstico ("local-ssd" ou "s3": RustFS / AWS S3 / R2 / B2)
     storage_backend: str = "local-ssd"

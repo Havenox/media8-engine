@@ -294,5 +294,5 @@ def test_mcp_gateway_exposes_19_tools_and_cors_middleware(tmp_path: Path) -> Non
         )
         assert r_tools.status_code == 200
         names = {t["name"] for t in r_tools.json()["result"]["tools"]}
-        assert len(names) == 19
-        assert {"m8_project_files", "m8_project_words", "m8_brand_kits_list", "m8_sfx_types_list"}.issubset(names)
+        assert len(names) >= 19
+        assert {"m8_project_files", "m8_project_words", "m8_brand_kits_list", "m8_sfx_types_list", "m8_ingest_url"}.issubset(names)

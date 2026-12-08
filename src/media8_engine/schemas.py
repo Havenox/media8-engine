@@ -101,3 +101,19 @@ class StorageTransitionRequest(BaseModel):
 class PurgeTotalRequest(BaseModel):
     confirm: bool = False
     confirm_slug: str = ""
+
+
+class IngestUrlRequest(BaseModel):
+    url: str = Field(..., min_length=4)
+    intent: Literal["inspect", "return", "rea_analyze", "save_inbox", "save_reference", "save_asset"] = "inspect"
+    project_id: str | None = None
+    target_name: str | None = None
+    subdir: str = ""
+    overwrite: bool = False
+    lang: Literal["en", "zh"] = "en"
+    ocr: bool = True
+    stems: bool = True
+    packaging: bool = True
+    max_height: int | None = Field(default=None, ge=240, le=2160)
+    normalize_h264: bool = True
+    prepare_broll: bool = True

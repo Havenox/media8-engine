@@ -12,7 +12,7 @@ from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from media8_engine import (
     __version__,
@@ -23,6 +23,7 @@ from media8_engine import (
     scene_builder,
     storage_manager,
     transfer,
+    url_ingest,
     wave_cutter,
 )
 from media8_engine.config import Settings, get_settings
@@ -32,6 +33,7 @@ from media8_engine.schemas import (
     CutoutRequest,
     GpuLockAcquireRequest,
     GpuLockReleaseRequest,
+    IngestUrlRequest,
     PurgeTotalRequest,
     QaRequest,
     ReaAnalyzeRequest,
@@ -66,7 +68,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         level=getattr(logging, cfg.log_level.upper(), logging.INFO),
         format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s",
     )
-    for d in (cfg.projects_dir, cfg.library_dir, cfg.archive_warm_dir, cfg.archive_cold_dir, cfg.jobs_dir, cfg.state_dir):
+    for d in (cfg.projects_dir, cfg.library_dir, cfg.archive_warm_dir, cfg.archive_cold_dir, cfg.jobs_dir, cfg.state_dir, cfg.ingest_tmp_dir):
         d.mkdir(parents=True, exist_ok=True)
 
     from mcp.server.transport_security import TransportSecuritySettings
@@ -91,6 +93,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         version=__version__,
         lifespan=lifespan,
     )
+
+    @app.exception_handler(clients.DownloaderProxyError)
+    async def _downloader_proxy_err(_req: Request, exc: clients.DownloaderProxyError):
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={
+                "error_code": exc.error_code,
+                "detail": exc.detail,
+                "retryable": exc.retryable,
+            },
+        )
     if cfg.cors_origins.strip():
         origins = [o.strip() for o in cfg.cors_origins.split(",") if o.strip()]
         if origins:
@@ -438,6 +451,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         hf_cutouts.mkdir(parents=True, exist_ok=True)
         shutil.copy2(out_file, hf_cutouts / out_name)
         return {**res, "hf_asset": f"assets/cutouts/{out_name}"}
+
+    @app.post("/v1/ingest-url", dependencies=[Depends(require_api_key)])
+    async def ingest_url_endpoint(req: IngestUrlRequest):
+        return await url_ingest.handle_ingest_url(cfg, gpu_lock, req)
 
     # ---------------- REA-Video Reference Proxy & Biblioteca ----------------
 

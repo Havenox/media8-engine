@@ -20,6 +20,7 @@ services:
       - JOBS_DIR=/data/jobs
       - STATE_DIR=/data/state
       - M8_STUDIO_DATA=/data/m8studio
+      - INGEST_TMP_DIR=/tmp/m8-ingest
     volumes:
       - ./src:/app/src:ro
       - ./tests:/app/tests:ro
@@ -27,6 +28,11 @@ services:
       - ./data/jobs:/data/jobs
       - ./data/state:/data/state
       - ${M8_STUDIO_DATA_HOST:-D:/M8StudioData}:/data/m8studio
+    tmpfs:
+      - /tmp/m8-ingest:rw,noexec,nosuid,size=1024m
+    networks:
+      - default
+      - m8-internal
     deploy:
       resources:
         reservations:
@@ -40,3 +46,7 @@ services:
       timeout: 10s
       retries: 3
       start_period: 15s
+
+networks:
+  m8-internal:
+    external: true
