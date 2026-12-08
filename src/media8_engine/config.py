@@ -44,6 +44,10 @@ class Settings(BaseSettings):
 
     log_level: str = "INFO"
 
+    # Rede / Upload LAN / CORS (para media8-engine-client e futura Workstation web)
+    cors_origins: str = ""
+    max_upload_mb: int = 0
+
     @property
     def projects_dir(self) -> Path:
         return self.m8_studio_data / "projects"

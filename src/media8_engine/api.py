@@ -8,18 +8,21 @@ import shutil
 import subprocess
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
-from fastapi import Depends, FastAPI, Header, HTTPException, status
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile, status
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 
 from media8_engine import (
     __version__,
     asset_curator,
+    camera_captions,
     clients,
     qa_gate,
     scene_builder,
     storage_manager,
+    transfer,
     wave_cutter,
 )
 from media8_engine.config import Settings, get_settings
@@ -38,6 +41,7 @@ from media8_engine.schemas import (
     StorageTransitionRequest,
     TranscribeProjectRequest,
     WaveCutRequest,
+    WordTimingRequest,
 )
 
 
@@ -87,6 +91,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         version=__version__,
         lifespan=lifespan,
     )
+    if cfg.cors_origins.strip():
+        origins = [o.strip() for o in cfg.cors_origins.split(",") if o.strip()]
+        if origins:
+            app.add_middleware(
+                CORSMiddleware,
+                allow_origins=origins,
+                allow_credentials=False,
+                allow_methods=["*"],
+                allow_headers=["*"],
+            )
 
     def require_api_key(
         x_api_key: Annotated[str | None, Header(alias="X-API-Key")] = None,
@@ -188,6 +202,88 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
+    # ---------------- Transferência LAN (Upload / Download / Files) ----------------
+
+    @app.post("/v1/projects/{project_id}/upload", dependencies=[Depends(require_api_key)])
+    async def upload_project_file(
+        project_id: str,
+        file: UploadFile = File(...),
+        target: transfer.UploadTarget = Query(default="inbox"),
+        subdir: str = Query(default=""),
+        overwrite: bool = Query(default=False),
+        expected_sha256: str | None = Query(default=None),
+    ):
+        _validate_id(project_id)
+        return await transfer.stream_upload_multipart(
+            cfg,
+            project_id,
+            file,
+            target=target,
+            subdir=subdir,
+            overwrite=overwrite,
+            expected_sha256=expected_sha256,
+        )
+
+    @app.post("/v1/projects/{project_id}/upload-raw", dependencies=[Depends(require_api_key)])
+    async def upload_project_file_raw(
+        project_id: str,
+        request: Request,
+        filename: str = Query(...),
+        target: transfer.UploadTarget = Query(default="inbox"),
+        subdir: str = Query(default=""),
+        overwrite: bool = Query(default=False),
+        expected_sha256: str | None = Query(default=None),
+        x_expected_sha256: Annotated[str | None, Header(alias="X-Expected-SHA256")] = None,
+    ):
+        _validate_id(project_id)
+        sha = expected_sha256 or x_expected_sha256
+        return await transfer.stream_upload_raw(
+            cfg,
+            project_id,
+            request,
+            filename=filename,
+            target=target,
+            subdir=subdir,
+            overwrite=overwrite,
+            expected_sha256=sha,
+        )
+
+    @app.get("/v1/projects/{project_id}/files", dependencies=[Depends(require_api_key)])
+    def list_project_files(project_id: str, scope: transfer.FileScope = Query(default="all")):
+        _validate_id(project_id)
+        try:
+            return transfer.list_project_files(cfg, project_id, scope=scope)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/v1/projects/{project_id}/download", dependencies=[Depends(require_api_key)])
+    def download_project_file(
+        project_id: str,
+        path: str = Query(...),
+        download: bool = Query(default=False),
+    ):
+        _validate_id(project_id)
+        try:
+            target, media_type = transfer.resolve_download_file(cfg, project_id, path)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        headers = {"X-File-Size": str(target.stat().st_size)}
+        if download:
+            return FileResponse(target, media_type=media_type, filename=target.name, headers=headers)
+        return FileResponse(target, media_type=media_type, headers=headers)
+
+    @app.get("/v1/projects/{project_id}/renders/{filename}", dependencies=[Depends(require_api_key)])
+    def download_project_render(project_id: str, filename: str, download: bool = Query(default=False)):
+        _validate_id(project_id)
+        try:
+            target, media_type = transfer.resolve_download_file(cfg, project_id, filename, base_subdir="renders")
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        headers = {"X-File-Size": str(target.stat().st_size)}
+        if download:
+            return FileResponse(target, media_type=media_type, filename=target.name, headers=headers)
+        return FileResponse(target, media_type=media_type, headers=headers)
+
     # ---------------- Wave-Cutter & WhisperX ----------------
 
     @app.post("/v1/projects/{project_id}/noise-check", dependencies=[Depends(require_api_key)])
@@ -230,7 +326,44 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         out.parent.mkdir(parents=True, exist_ok=True)
         import json
         out.write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
-        return {"project_id": project_id, "saved_to": str(out), **res}
+        wave_align = None
+        if req.align_wave and (res.get("words") or res.get("segments")) and target.is_file():
+            try:
+                wave_align = wave_cutter.run_word_wave_align(cfg, project_id, source_rel=req.source_rel)
+            except Exception as exc:
+                wave_align = {"error": str(exc)}
+        return {"project_id": project_id, "saved_to": str(out), "word_wave_align": wave_align, **res}
+
+    @app.get("/v1/projects/{project_id}/words", dependencies=[Depends(require_api_key)])
+    def get_project_words(
+        project_id: str,
+        start: float | None = Query(default=None),
+        end: float | None = Query(default=None),
+        source: Literal["auto", "onda", "whisperx"] = Query(default="auto"),
+    ):
+        _validate_id(project_id)
+        try:
+            return camera_captions.get_project_words_payload(cfg, project_id, start=start, end=end, source=source)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/v1/projects/{project_id}/word-timing", dependencies=[Depends(require_api_key)])
+    def align_words_on_wave(project_id: str, req: WordTimingRequest | None = None):
+        _validate_id(project_id)
+        body = req or WordTimingRequest()
+        try:
+            return wave_cutter.run_word_wave_align(
+                cfg,
+                project_id,
+                source_rel=body.source_rel,
+                transcript_rel=body.transcript_rel,
+            )
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # ---------------- Asset Curator & Cutout ----------------
 
@@ -306,14 +439,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         shutil.copy2(out_file, hf_cutouts / out_name)
         return {**res, "hf_asset": f"assets/cutouts/{out_name}"}
 
-    # ---------------- REA-Video Reference Proxy ----------------
+    # ---------------- REA-Video Reference Proxy & Biblioteca ----------------
 
     @app.post("/v1/rea/analyze", dependencies=[Depends(require_api_key)])
     async def rea_analyze(req: ReaAnalyzeRequest):
-        target = _resolve_within(cfg.m8_studio_data, req.server_path)
+        try:
+            target = transfer.resolve_rea_target(
+                cfg, server_path=req.server_path, project_id=req.project_id, rel_path=req.rel_path
+            )
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
         return await clients.analyze_reference_via_rea(
             cfg, gpu_lock, server_path=target, lang=req.lang, ocr=req.ocr, stems=req.stems, packaging=req.packaging
         )
+
+    @app.get("/v1/library/brand-kits", dependencies=[Depends(require_api_key)])
+    def list_brand_kits():
+        return {"brand_kits": scene_builder.list_brand_kits(cfg)}
+
+    @app.get("/v1/library/brand-kits/{kit_id}", dependencies=[Depends(require_api_key)])
+    def get_brand_kit(kit_id: str):
+        try:
+            return scene_builder.get_brand_kit_detail(cfg, kit_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/v1/library/sfx", dependencies=[Depends(require_api_key)])
+    def list_sfx():
+        return camera_captions.list_sfx_library(cfg)
 
     # ---------------- Scene Builder, Render & QA Gate ----------------
 

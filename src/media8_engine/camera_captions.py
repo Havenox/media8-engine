@@ -548,3 +548,113 @@ def build_sfx_plan(
     if licenses:
         (sfx_dst_dir / "LICENCAS.txt").write_text("\n".join(sorted(set(licenses))) + "\n", encoding="utf-8")
     return clips
+
+
+def get_project_words_payload(
+    settings: Settings,
+    project_id: str,
+    *,
+    start: float | None = None,
+    end: float | None = None,
+    source: str = "auto",
+) -> dict[str, Any]:
+    """Retorna palavras com timestamps (onda ou whisperx) e pontos de corte para planejamento enxuto."""
+    proj = (settings.projects_dir / project_id).resolve()
+    if not proj.is_dir():
+        raise FileNotFoundError(f"Projeto não encontrado: {project_id}")
+
+    onda_path = proj / "recipe" / "palavras_onda.json"
+    wx_path = proj / "recipe" / "whisperx.json"
+    mode = source.lower().strip()
+    if mode not in ("auto", "onda", "whisperx"):
+        raise ValueError(f"source inválido: {source!r}")
+
+    used_source = ""
+    raw_words: list[dict[str, Any]] = []
+    if mode in ("auto", "onda") and onda_path.is_file():
+        data = json.loads(onda_path.read_text(encoding="utf-8"))
+        raw_words = [
+            {
+                "i": int(w.get("i", idx)),
+                "text": str(w.get("text") or "").strip(),
+                "start": round(float(w["start"]), 3),
+                "end": round(float(w.get("end", w["start"])), 3),
+                "como": w.get("como"),
+            }
+            for idx, w in enumerate(data.get("palavras") or [])
+            if str(w.get("text") or "").strip()
+        ]
+        used_source = "onda"
+    elif mode in ("auto", "whisperx") and wx_path.is_file():
+        data = json.loads(wx_path.read_text(encoding="utf-8"))
+        normed = normalize_words(data.get("words") or [w for seg in (data.get("segments") or []) for w in (seg.get("words") or [])])
+        raw_words = [{"i": idx, **w} for idx, w in enumerate(normed)]
+        used_source = "whisper"
+    else:
+        raise FileNotFoundError(f"Transcrição ({mode}) não encontrada em {proj / 'recipe'}")
+
+    if start is not None:
+        raw_words = [w for w in raw_words if float(w["end"]) >= float(start)]
+    if end is not None:
+        raw_words = [w for w in raw_words if float(w["start"]) <= float(end)]
+
+    from media8_engine.wave_cutter import load_cut_points
+
+    cuts = load_cut_points(proj)
+    duration = 0.0
+    for cand in (proj / "recipe" / "cut_timeline.json", proj / "derived" / "edit" / "cut_timeline.json"):
+        if cand.is_file():
+            try:
+                duration = float(json.loads(cand.read_text(encoding="utf-8")).get("duration") or 0.0)
+                break
+            except Exception:
+                pass
+    if duration <= 0 and raw_words:
+        duration = float(raw_words[-1]["end"])
+
+    return {
+        "project_id": project_id,
+        "source": used_source,
+        "duration_s": round(duration, 3),
+        "cuts": cuts,
+        "words_count": len(raw_words),
+        "words": raw_words,
+    }
+
+
+def list_sfx_library(settings: Settings) -> dict[str, Any]:
+    """Lista tipos de SFX suportados por plano_sfx e trilhas em library/sfx-trilhas/."""
+    vh = str(settings.vendor_helpers_dir)
+    if vh not in sys.path:
+        sys.path.insert(0, vh)
+    import plano_sfx  # type: ignore
+
+    sfx_root = settings.vendor_helpers_dir / "assets" / "sfx"
+    if not sfx_root.exists():
+        sfx_root = settings.library_dir / "sfx-trilhas"
+    plano_sfx.WOVEN = sfx_root / "woven"
+    plano_sfx.KIT = sfx_root
+
+    sfx_types: list[dict[str, Any]] = []
+    for tipo, info in plano_sfx.TIPOS.items():
+        available = [s for s in info[1] if plano_sfx.resolver_som(s)]
+        sfx_types.append(
+            {
+                "type": tipo,
+                "description": info[0],
+                "default_db": info[2],
+                "align": info[3],
+                "aliases": info[5],
+                "sounds": available,
+            }
+        )
+
+    soundtracks: list[dict[str, Any]] = []
+    lib_sfx = settings.library_dir / "sfx-trilhas"
+    if lib_sfx.is_dir():
+        for p in sorted(lib_sfx.glob("*")):
+            if p.is_file() and p.suffix.lower() in (".wav", ".mp3", ".m4a", ".flac") and p.name not in ("cash.wav", "click.wav", "coin.wav", "count.wav", "gears.wav", "keyboard.wav", "metal_hit.wav", "metal_riser.wav", "mouse_click.wav", "notification.wav", "pop.wav", "rise.wav", "snap.wav", "success.wav", "whoosh.wav"):
+                soundtracks.append({"name": p.name, "path": str(p), "size_bytes": p.stat().st_size})
+
+    return {"types_count": len(sfx_types), "sfx_types": sfx_types, "soundtracks": soundtracks}
+

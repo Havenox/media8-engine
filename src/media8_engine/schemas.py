@@ -23,6 +23,12 @@ class TranscribeProjectRequest(BaseModel):
     model: str = "large-v3-turbo"
     diarize: bool = False
     align: bool = True
+    align_wave: bool = True
+
+
+class WordTimingRequest(BaseModel):
+    source_rel: str = "derived/cut.mp4"
+    transcript_rel: str = "recipe/whisperx.json"
 
 
 class WaveCutRequest(BaseModel):
@@ -34,7 +40,9 @@ class WaveCutRequest(BaseModel):
 
 
 class ReaAnalyzeRequest(BaseModel):
-    server_path: str
+    server_path: str | None = None
+    project_id: str | None = None
+    rel_path: str | None = None
     lang: Literal["en", "zh"] = "en"
     ocr: bool = True
     stems: bool = True

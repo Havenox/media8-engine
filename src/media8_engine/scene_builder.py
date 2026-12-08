@@ -92,6 +92,54 @@ def resolve_brand_kit(settings: Settings, proj_dir: Path, brand_kit_id: str | No
     return merged
 
 
+def list_brand_kits(settings: Settings) -> list[dict[str, Any]]:
+    """Lista Brand Kits em library/brand-kits/ com resumo de cores e herança."""
+    kits_dir = settings.library_dir / "brand-kits"
+    out: list[dict[str, Any]] = []
+    if kits_dir.is_dir():
+        for p in sorted(kits_dir.glob("*.json")):
+            try:
+                raw = json.loads(p.read_text(encoding="utf-8"))
+                kit_id = str(raw.get("id") or p.stem)
+                resolved = resolve_brand_kit(settings, settings.projects_dir / "__nonexistent__", kit_id)
+                out.append(
+                    {
+                        "id": kit_id,
+                        "name": raw.get("name") or kit_id,
+                        "inherits": raw.get("inherits"),
+                        "aspect": resolved.get("aspect", "9:16"),
+                        "colors": resolved.get("colors", {}),
+                        "grade_preset": raw.get("grade_preset", "natural"),
+                    }
+                )
+            except Exception:
+                continue
+    if not out:
+        out.append(
+            {
+                "id": DEFAULTS_PADRAO_OURO_V2["id"],
+                "name": "Padrão Ouro v2 (Default)",
+                "inherits": None,
+                "aspect": DEFAULTS_PADRAO_OURO_V2["aspect"],
+                "colors": DEFAULTS_PADRAO_OURO_V2["colors"],
+                "grade_preset": "natural",
+            }
+        )
+    return out
+
+
+def get_brand_kit_detail(settings: Settings, kit_id: str) -> dict[str, Any]:
+    """Retorna Brand Kit resolvido (com herança aplicada) ou FileNotFoundError se não existir."""
+    if not kit_id or any(c in kit_id for c in ("/", "\\", "..")):
+        raise ValueError("kit_id inválido")
+    lib_kit = settings.library_dir / "brand-kits" / f"{kit_id}.json"
+    if not lib_kit.is_file():
+        if kit_id == DEFAULTS_PADRAO_OURO_V2["id"]:
+            return json.loads(json.dumps(DEFAULTS_PADRAO_OURO_V2))
+        raise FileNotFoundError(f"Brand kit não encontrado: {kit_id}")
+    return resolve_brand_kit(settings, settings.projects_dir / "__nonexistent__", kit_id)
+
+
 def validate_spec(spec: dict[str, Any], rules: dict[str, Any]) -> list[str]:
     errors: list[str] = []
     lock_wins = split_lock_windows(spec)

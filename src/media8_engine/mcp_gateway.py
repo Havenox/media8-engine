@@ -9,7 +9,7 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from media8_engine import asset_curator, clients, qa_gate, scene_builder, storage_manager, wave_cutter
+from media8_engine import asset_curator, camera_captions, clients, qa_gate, scene_builder, storage_manager, transfer, wave_cutter
 from media8_engine.config import Settings
 from media8_engine.gpu_lock import GpuLockManager, inspect_gpu, inspect_runtime_caps
 
@@ -47,8 +47,9 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager) -> MCPServer
         source_rel: str = "derived/cut.mp4",
         language: str = "pt",
         diarize: bool = False,
+        align_wave: bool = True,
     ) -> str:
-        """Transcreve e alinha palavra-a-palavra no WhisperX GPU (:8770) sob GPU Lock, salvando recipe/whisperx.json."""
+        """Transcreve e alinha palavra-a-palavra no WhisperX GPU (:8770) e opcionalmente mede o início real na onda."""
         proj = settings.projects_dir / project_id
         target = (proj / source_rel).resolve()
         res = await clients.transcribe_via_whisperx(
@@ -62,12 +63,19 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager) -> MCPServer
         out_json = proj / "recipe" / "whisperx.json"
         out_json.parent.mkdir(parents=True, exist_ok=True)
         out_json.write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
+        wave_align = None
+        if align_wave and (res.get("words") or res.get("segments")) and target.is_file():
+            try:
+                wave_align = wave_cutter.run_word_wave_align(settings, project_id, source_rel=source_rel)
+            except Exception as exc:
+                wave_align = {"error": str(exc)}
         return json.dumps(
             {
                 "project_id": project_id,
                 "saved_to": str(out_json),
                 "segments_count": len(res.get("segments") or []),
                 "words_count": len(res.get("words") or []),
+                "word_wave_align": wave_align,
                 "timings": res.get("timings"),
             },
             ensure_ascii=False,
@@ -87,9 +95,20 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager) -> MCPServer
         return json.dumps(res, ensure_ascii=False, indent=2)
 
     @mcp.tool()
-    async def m8_rea_analyze_reference(server_path: str, lang: str = "en") -> str:
-        """Executa engenharia reversa de um vídeo de referência no serviço rea-video (:8785) sob GPU Lock."""
-        res = await clients.analyze_reference_via_rea(settings, gpu_lock, server_path=Path(server_path), lang=lang)
+    async def m8_rea_analyze_reference(
+        server_path: str = "",
+        project_id: str = "",
+        rel_path: str = "",
+        lang: str = "en",
+    ) -> str:
+        """Executa engenharia reversa de um vídeo de referência no rea-video (:8785) via server_path ou project_id+rel_path."""
+        target = transfer.resolve_rea_target(
+            settings,
+            server_path=server_path or None,
+            project_id=project_id or None,
+            rel_path=rel_path or None,
+        )
+        res = await clients.analyze_reference_via_rea(settings, gpu_lock, server_path=target, lang=lang)
         return json.dumps(res, ensure_ascii=False, indent=2)
 
     @mcp.tool()
@@ -214,5 +233,34 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager) -> MCPServer
     def m8_purge_total(project_id: str, confirm: bool, confirm_slug: str) -> str:
         """Apaga 100% do projeto (comando bomba nuclear). Requer confirm=True e confirm_slug == project_id."""
         return json.dumps(storage_manager.purge_total(settings, project_id, confirm=confirm, confirm_slug=confirm_slug), ensure_ascii=False, indent=2)
+
+    @mcp.tool()
+    def m8_project_files(project_id: str, scope: str = "all") -> str:
+        """Lista arquivos e links de download de um projeto HOT (inbox, derived, recipe, hf, renders)."""
+        return json.dumps(transfer.list_project_files(settings, project_id, scope=scope), ensure_ascii=False, indent=2)
+
+    @mcp.tool()
+    def m8_project_words(
+        project_id: str,
+        start: float | None = None,
+        end: float | None = None,
+        source: str = "auto",
+    ) -> str:
+        """Retorna palavras com timestamps (onda ou whisperx) e pontos de corte do projeto."""
+        return json.dumps(
+            camera_captions.get_project_words_payload(settings, project_id, start=start, end=end, source=source),
+            ensure_ascii=False,
+            indent=2,
+        )
+
+    @mcp.tool()
+    def m8_brand_kits_list() -> str:
+        """Lista os Brand Kits disponíveis em library/brand-kits/ com cores e herança."""
+        return json.dumps({"brand_kits": scene_builder.list_brand_kits(settings)}, ensure_ascii=False, indent=2)
+
+    @mcp.tool()
+    def m8_sfx_types_list() -> str:
+        """Lista os 21 tipos de SFX suportados por plano_sfx e trilhas musicais disponíveis."""
+        return json.dumps(camera_captions.list_sfx_library(settings), ensure_ascii=False, indent=2)
 
     return mcp
