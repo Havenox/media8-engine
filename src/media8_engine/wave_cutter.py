@@ -112,9 +112,15 @@ def run_wave_cut(
     hf_cut.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(cut_out, hf_cut)
 
-    tl_src = edit_dir / "cut_timeline.json"
-    if tl_src.is_file():
-        shutil.copy2(tl_src, proj / "recipe" / "cut_timeline.json")
+    tl_copied = False
+    for tl_src in (cut_out.with_name(f"{cut_out.stem}_timeline.json"), edit_dir / "cut_timeline.json"):
+        if tl_src.is_file():
+            shutil.copy2(tl_src, proj / "recipe" / "cut_timeline.json")
+            edit_tl = edit_dir / "cut_timeline.json"
+            if tl_src.resolve() != edit_tl.resolve():
+                shutil.copy2(tl_src, edit_tl)
+            tl_copied = True
+            break
 
     face_out: dict[str, Any] = {}
     proc_face = _run_helper(
@@ -220,7 +226,11 @@ def run_word_wave_align(
 
 def load_cut_points(proj_dir: Path) -> list[float]:
     """Lê os instantes de corte (início dos segmentos >= 1) de cut_timeline.json."""
-    for cand in (proj_dir / "recipe" / "cut_timeline.json", proj_dir / "derived" / "edit" / "cut_timeline.json"):
+    for cand in (
+        proj_dir / "recipe" / "cut_timeline.json",
+        proj_dir / "derived" / "cut_timeline.json",
+        proj_dir / "derived" / "edit" / "cut_timeline.json",
+    ):
         if cand.is_file():
             try:
                 data = json.loads(cand.read_text(encoding="utf-8"))

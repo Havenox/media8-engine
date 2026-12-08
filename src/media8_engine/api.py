@@ -91,6 +91,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         max_render_hf=cfg.scheduler_max_render_hf,
         max_nvenc_fast=cfg.scheduler_max_nvenc_fast,
         max_heavy_streak=cfg.scheduler_max_heavy_streak,
+        hf_vram_mb=cfg.scheduler_hf_vram_mb,
+        hf_ram_mb=cfg.scheduler_hf_ram_mb,
     )
     job_queue = EngineJobQueue(cfg.state_dir)
     mcp_srv = create_mcp_server(cfg, gpu_lock, job_queue=job_queue)
@@ -499,6 +501,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         _validate_id(project_id)
         proj = cfg.projects_dir / project_id
         src = _resolve_within(cfg.m8_studio_data, req.source_rel_or_abs) if Path(req.source_rel_or_abs).is_absolute() else _resolve_within(proj, req.source_rel_or_abs)
+        try:
+            safe_out = asset_curator.normalize_asset_output_name(
+                req.output_name, strip_prefixes=asset_curator.BROLL_PREFIXES, default_ext=".mp4"
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
         async def _work():
             async with gpu_lock.hold(owner="http", service="nvenc-fast", operation=f"slice_broll:{project_id}"):
@@ -509,7 +517,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     source_path=src,
                     start=req.start,
                     duration=req.duration,
-                    output_name=req.output_name,
+                    output_name=safe_out,
                     width=req.width,
                     fps=req.fps,
                 )
@@ -526,9 +534,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         _validate_id(project_id)
         proj = cfg.projects_dir / project_id
         src = _resolve_within(proj, req.source_rel)
+        ext = ".webm" if req.profile == "webm-alpha" else ".mov"
+        try:
+            out_name = asset_curator.normalize_asset_output_name(
+                req.output_name, strip_prefixes=asset_curator.CUTOUT_PREFIXES, default_ext=ext
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
         async def _work():
-            clip_tmp = proj / "derived" / "cutouts" / f".src_{Path(req.output_name).stem}.mp4"
+            clip_tmp = proj / "derived" / "cutouts" / f".src_{Path(out_name).stem}.mp4"
             clip_tmp.parent.mkdir(parents=True, exist_ok=True)
             try:
                 await asyncio.to_thread(
@@ -538,8 +553,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                      "-an", "-pix_fmt", "yuv420p", str(clip_tmp)],
                     check=True,
                 )
-                ext = ".webm" if req.profile == "webm-alpha" else ".mov"
-                out_name = req.output_name if req.output_name.endswith(ext) else f"{req.output_name}{ext}"
                 out_file = proj / "derived" / "cutouts" / out_name
                 res = await clients.cutout_via_bgremover(
                     cfg,

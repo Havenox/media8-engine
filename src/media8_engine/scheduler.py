@@ -19,7 +19,7 @@ SERVICE_PROFILES: dict[str, tuple[str, int, int]] = {
     "whisperx": ("ai_heavy", 4800, 4500),
     "rea-video": ("ai_light_gpu", 1500, 1800),
     "media8-qa": ("ai_light_gpu", 1200, 1000),
-    "hf-renderer": ("render_hf", 600, 3200),
+    "hf-renderer": ("render_hf", 2000, 256),
     "media8-wave": ("nvenc_fast", 400, 400),
     "media8-engine": ("nvenc_fast", 400, 400),
     "nvenc-fast": ("nvenc_fast", 400, 400),
@@ -71,11 +71,21 @@ class ResourceScheduler(GpuLockManager):
         max_render_hf: int = 1,
         max_nvenc_fast: int = 3,
         max_heavy_streak: int = 5,
+        hf_vram_mb: int | None = None,
+        hf_ram_mb: int | None = None,
     ) -> None:
         super().__init__(state_dir, default_ttl_sec=default_ttl_sec)
         self.default_acquire_timeout_sec = float(default_acquire_timeout_sec)
         self.vram_budget_mb = int(vram_budget_mb)
         self.ram_budget_mb = int(ram_budget_mb)
+        self._service_profiles: dict[str, tuple[str, int, int]] = dict(SERVICE_PROFILES)
+        if hf_vram_mb is not None or hf_ram_mb is not None:
+            pool_hf, def_vram, def_ram = self._service_profiles["hf-renderer"]
+            self._service_profiles["hf-renderer"] = (
+                pool_hf,
+                int(hf_vram_mb if hf_vram_mb is not None else def_vram),
+                int(hf_ram_mb if hf_ram_mb is not None else def_ram),
+            )
         self.pool_limits: dict[str, int] = {
             "ai_heavy": max(1, int(max_ai_heavy)),
             "ai_light_gpu": max(1, int(max_ai_light)),
@@ -94,7 +104,7 @@ class ResourceScheduler(GpuLockManager):
         self._heavy_streak: int = 0
 
     def _profile_for(self, service: str) -> tuple[str, int, int]:
-        return SERVICE_PROFILES.get(service, _DEFAULT_PROFILE)
+        return self._service_profiles.get(service, _DEFAULT_PROFILE)
 
     def _persist_state(self) -> None:
         try:

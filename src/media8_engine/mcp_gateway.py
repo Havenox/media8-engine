@@ -154,30 +154,36 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         """Fatia janela exata do vídeo e envia ao background-remover (:8765) preservando microfone/suporte sobrepostos."""
         proj = settings.projects_dir / project_id
         src = (proj / source_rel).resolve()
-        clip_tmp = proj / "derived" / "cutouts" / f".src_{Path(output_name).stem}.mp4"
+        safe_name = asset_curator.normalize_asset_output_name(
+            output_name, strip_prefixes=asset_curator.CUTOUT_PREFIXES, default_ext=".webm"
+        )
+        clip_tmp = proj / "derived" / "cutouts" / f".src_{Path(safe_name).stem}.mp4"
         clip_tmp.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(
-            ["ffmpeg", "-v", "error", "-y", "-ss", f"{start:.3f}", "-i", str(src), "-t", f"{duration:.3f}",
-             "-c:v", "h264_nvenc" if settings.media8_use_nvenc else "libx264", "-preset", "p4" if settings.media8_use_nvenc else "veryfast",
-             "-an", "-pix_fmt", "yuv420p", str(clip_tmp)],
-            check=True,
-        )
-        out_webm = proj / "derived" / "cutouts" / (output_name if output_name.endswith(".webm") else f"{output_name}.webm")
-        res = await clients.cutout_via_bgremover(
-            settings,
-            gpu_lock,
-            clip_path=clip_tmp,
-            out_path=out_webm,
-            mode=mode,
-            prompts=prompts,
-            morph_close_px=morph_close_px,
-            fill_holes_max_area=fill_holes_max_area,
-        )
-        hf_cutouts = proj / "hf" / "assets" / "cutouts"
-        hf_cutouts.mkdir(parents=True, exist_ok=True)
-        import shutil
-        shutil.copy2(out_webm, hf_cutouts / out_webm.name)
-        return json.dumps({**res, "hf_asset": f"assets/cutouts/{out_webm.name}"}, ensure_ascii=False, indent=2)
+        try:
+            subprocess.run(
+                ["ffmpeg", "-v", "error", "-y", "-ss", f"{start:.3f}", "-i", str(src), "-t", f"{duration:.3f}",
+                 "-c:v", "h264_nvenc" if settings.media8_use_nvenc else "libx264", "-preset", "p4" if settings.media8_use_nvenc else "veryfast",
+                 "-an", "-pix_fmt", "yuv420p", str(clip_tmp)],
+                check=True,
+            )
+            out_webm = proj / "derived" / "cutouts" / safe_name
+            res = await clients.cutout_via_bgremover(
+                settings,
+                gpu_lock,
+                clip_path=clip_tmp,
+                out_path=out_webm,
+                mode=mode,
+                prompts=prompts,
+                morph_close_px=morph_close_px,
+                fill_holes_max_area=fill_holes_max_area,
+            )
+            hf_cutouts = proj / "hf" / "assets" / "cutouts"
+            hf_cutouts.mkdir(parents=True, exist_ok=True)
+            import shutil
+            shutil.copy2(out_webm, hf_cutouts / safe_name)
+            return json.dumps({**res, "hf_asset": f"assets/cutouts/{safe_name}"}, ensure_ascii=False, indent=2)
+        finally:
+            clip_tmp.unlink(missing_ok=True)
 
     @mcp.tool()
     def m8_scene_compile_hyperframes(

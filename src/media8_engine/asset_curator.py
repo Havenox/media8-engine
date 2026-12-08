@@ -20,6 +20,44 @@ VIDEO_EXT = {".mov", ".mp4", ".m4v", ".mkv", ".webm"}
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp"}
 AUDIO_EXT = {".wav", ".mp3", ".m4a", ".aac", ".flac"}
 
+CUTOUT_PREFIXES = ("hf/", "assets/cutouts/", "cutouts/", "derived/cutouts/")
+BROLL_PREFIXES = ("hf/", "assets/stock/", "assets/brolls/", "derived/brolls/", "brolls/", "stock/")
+
+
+def normalize_asset_output_name(
+    raw_name: str,
+    *,
+    strip_prefixes: tuple[str, ...],
+    default_ext: str,
+) -> str:
+    """Normaliza nome de arquivo de saída removendo prefixos duplicados e bloqueando traversal."""
+    s = str(raw_name or "").strip().replace("\\", "/").lstrip("/")
+    while s.startswith("./"):
+        s = s[2:]
+    if not s:
+        raise ValueError("output_name vazio.")
+    if ":" in s or ".." in s.split("/"):
+        raise ValueError(f"output_name inválido: {raw_name!r}")
+
+    changed = True
+    while changed:
+        changed = False
+        low = s.lower()
+        for pref in strip_prefixes:
+            if low.startswith(pref):
+                s = s[len(pref) :].lstrip("/")
+                changed = True
+                break
+
+    if not s or "/" in s or s.startswith("."):
+        raise ValueError(
+            f"output_name inválido ({raw_name!r}): informe apenas o nome do arquivo (ex.: hook{default_ext})."
+        )
+    ext = default_ext if default_ext.startswith(".") else f".{default_ext}"
+    if not s.lower().endswith(ext.lower()):
+        s = f"{s}{ext}"
+    return s
+
 
 def _sha256(path: Path) -> str:
     h = hashlib.sha256()
@@ -224,9 +262,7 @@ def prepare_broll_asset(
     out_dir.mkdir(parents=True, exist_ok=True)
     hf_stock.mkdir(parents=True, exist_ok=True)
 
-    safe_name = Path(output_name).name
-    if not safe_name.endswith(".mp4"):
-        safe_name += ".mp4"
+    safe_name = normalize_asset_output_name(output_name, strip_prefixes=BROLL_PREFIXES, default_ext=".mp4")
     dst = out_dir / safe_name
     hf_dst = hf_stock / safe_name
 
@@ -265,9 +301,7 @@ def slice_continuous_broll(
     out_dir.mkdir(parents=True, exist_ok=True)
     hf_stock.mkdir(parents=True, exist_ok=True)
 
-    safe_name = Path(output_name).name
-    if not safe_name.endswith(".mp4"):
-        safe_name += ".mp4"
+    safe_name = normalize_asset_output_name(output_name, strip_prefixes=BROLL_PREFIXES, default_ext=".mp4")
     dst = out_dir / safe_name
     hf_dst = hf_stock / safe_name
 

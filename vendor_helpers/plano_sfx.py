@@ -71,8 +71,19 @@ BIB = Path(os.environ.get("SC_BIBLIOTECA_SFX") or os.environ.get("EDITOR_VIDEO_E
 VOZ_REF_LUFS = -14.0      # os níveis da tabela valem com a voz perto de -14 LUFS
 # pico de amostra de verdade, medido no arquivo. Calibrado no IMG_1498 v2 (aprovado): destaques perto de -12,
 # pequenos perto de -18, com a voz em -14 LUFS.
-NIVEIS = {"destaque": -12.0, "forte": -12.0, "medio": -15.0, "médio": -15.0, "discreto": -18.0, "fraco": -18.0,
-          "baixo": -20.0}
+NIVEIS = {
+    "destaque": -12.0,
+    "forte": -12.0,
+    "alto": -12.0,
+    "medio": -15.0,
+    "médio": -15.0,
+    "discreto": -18.0,
+    "fraco": -18.0,
+    "leve": -18.0,
+    "suave": -18.0,
+    "sutil": -18.0,
+    "baixo": -20.0,
+}
 GANHO_MAX_DB = 12.0
 
 # tipo: (quando usar, sons em ordem de preferência, nível do pico em dBFS, alinhar em, cauda s depois da âncora, apelidos)

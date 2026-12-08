@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from html import escape
@@ -134,11 +135,23 @@ def _collect_asset_warnings(hf_dir: Path, spec: dict[str, Any], has_faces: bool)
     warnings: list[str] = []
     if not has_faces and (spec.get("zooms") or spec.get("auto_camera")):
         warnings.append("face_layout.json não encontrado; zooms calculados sobre o centro padrão.")
+    cenas_dir = hf_dir / "compositions" / "cenas"
+    dup_cut_re = re.compile(r"<video\b[^>]*\bsrc\s*=\s*[\"']assets/cut\.mp4[\"']", re.IGNORECASE)
     for sc in spec.get("scenes", []):
+        sid = str(sc.get("id", ""))
         for key in ("broll_src", "cutout_src", "bg_src"):
             rel = sc.get(key)
             if rel and not str(rel).startswith(("http://", "https://")) and not (hf_dir / str(rel)).is_file():
-                warnings.append(f"Cena {sc.get('id')}: {key}='{rel}' não encontrado em hf/.")
+                warnings.append(f"Cena {sid}: {key}='{rel}' não encontrado em hf/.")
+        scene_html = sc.get("html") if sc.get("type") == "custom_html" and sc.get("html") else None
+        if scene_html is None and sid:
+            cf = cenas_dir / f"{sid}.html"
+            if cf.is_file():
+                scene_html = cf.read_text(encoding="utf-8", errors="ignore")
+        if scene_html and dup_cut_re.search(scene_html):
+            warnings.append(
+                f"Cena {sid} referencia 'assets/cut.mp4' em <video>; prefira a camada #cam principal para evitar extração/decodificação duplicada."
+            )
     return warnings
 
 
@@ -152,12 +165,6 @@ def compile_project_scenes(
     proj = settings.projects_dir / project_id
     hf_dir = proj / "hf"
     cenas_dir = hf_dir / "compositions" / "cenas"
-    cenas_dir.mkdir(parents=True, exist_ok=True)
-    has_local_gsap = _sync_shared_assets(settings, hf_dir)
-
-    recipe_dir = proj / "recipe"
-    recipe_dir.mkdir(parents=True, exist_ok=True)
-    (recipe_dir / "project.spec.json").write_text(json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8")
 
     kit = resolve_brand_kit(settings, proj, spec.get("brand_kit"))
     rules = kit["rules"]
@@ -177,16 +184,6 @@ def compile_project_scenes(
     end_card_s = float(end_card.get("seconds", 1.8)) if end_card.get("enabled") else 0.0
     total_dur = round(voice_dur + hold_end_s + end_card_s, 3)
 
-    # package.json fixado em HyperFrames 0.10.21
-    (hf_dir / "package.json").write_text(
-        json.dumps({"name": project_id, "private": True, "dependencies": {"hyperframes": "0.10.21"}}, indent=2),
-        encoding="utf-8",
-    )
-    (hf_dir / "hyperframes.json").write_text(
-        json.dumps({"version": 1, "fps": kit["fps"], "width": kit["width"], "height": kit["height"]}, indent=2),
-        encoding="utf-8",
-    )
-
     words, timing_source = load_project_words(proj, spec)
     face_segments, _fw, _fh = load_face_segments(proj)
     cut_points = load_cut_points(proj)
@@ -195,6 +192,7 @@ def compile_project_scenes(
     compiled_ids: list[str] = []
     scene_divs: list[str] = []
     cenas_js: dict[str, Any] = {}
+    pending_scene_files: list[tuple[Path, str]] = []
     colors = kit["colors"]
     cenas_colors = {
         "papel": colors.get("bg_paper", "#FEF9F3"),
@@ -212,10 +210,10 @@ def compile_project_scenes(
             locked_ids.append(sid)
         elif stype == "custom_html":
             if sc.get("html") and not (is_locked and force_unlocked_only):
-                cena_file.write_text(str(sc["html"]), encoding="utf-8")
+                pending_scene_files.append((cena_file, str(sc["html"])))
             compiled_ids.append(sid)
         else:
-            cena_file.write_text(render_scene_html(sc, kit), encoding="utf-8")
+            pending_scene_files.append((cena_file, render_scene_html(sc, kit)))
             compiled_ids.append(sid)
 
         s0, s1 = float(sc["start"]), float(sc["end"])
@@ -245,6 +243,73 @@ def compile_project_scenes(
             ],
             "tempo": timing_source,
         }
+
+    # Legendas automáticas, câmera e SFX planejados antes de qualquer escrita em disco (atomicidade)
+    hidden_spans = [
+        (float(sc["start"]) - 0.08, float(sc["end"]))
+        for sc in spec.get("scenes", [])
+        if sc.get("hide_captions")
+    ]
+    cues = group_captions(
+        words,
+        rules,
+        hidden_spans=hidden_spans,
+        cut_points=cut_points,
+        duration=voice_dur,
+        face_segments=face_segments,
+        spec_captions=spec.get("captions"),
+        width=kit["width"],
+        height=kit["height"],
+    )
+
+    cap_divs: list[str] = []
+    cap_tl_lines: list[str] = []
+    for cue in cues:
+        cid = cue["id"]
+        dur_c = max(0.12, round(cue["ate"] - cue["de"], 3))
+        inner = escape(cue["texto"]) if cue["style"] == "padrao" else f'<span>{escape(cue["texto"])}</span>'
+        cap_divs.append(
+            f'<div class="cap caption-cue clip" id="{cid}" data-start="{cue["de"]:.3f}" '
+            f'data-duration="{dur_c:.3f}" data-track-index="1" data-track-kind="captions" '
+            f'data-timeline-label="Legenda · {escape(cue["texto"])}" '
+            f'style="top:{cue["y"]}px;font-size:{cue["font_px"]}px">{inner}</div>'
+        )
+        cap_tl_lines.append(
+            f'tl.fromTo("#{cid}",{{"opacity":0,"y":14}},{{"opacity":1,"y":0,"duration":0.12,"immediateRender":false}},{cue["de"]:g});'
+        )
+        cap_tl_lines.append(f'tl.set("#{cid}",{{"opacity":0}},{cue["ate"]:g});')
+
+    cam_lines = build_camera_events(
+        spec,
+        rules,
+        duration=total_dur,
+        cut_points=cut_points,
+        face_segments=face_segments,
+        width=kit["width"],
+        height=kit["height"],
+    )
+    sfx_clips = build_sfx_plan(settings, proj, hf_dir, spec, total_dur)
+
+    # A partir daqui todas as validações passaram: materializa diretórios e arquivos
+    cenas_dir.mkdir(parents=True, exist_ok=True)
+    has_local_gsap = _sync_shared_assets(settings, hf_dir)
+
+    recipe_dir = proj / "recipe"
+    recipe_dir.mkdir(parents=True, exist_ok=True)
+    (recipe_dir / "project.spec.json").write_text(json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    # package.json fixado em HyperFrames 0.10.21
+    (hf_dir / "package.json").write_text(
+        json.dumps({"name": project_id, "private": True, "dependencies": {"hyperframes": "0.10.21"}}, indent=2),
+        encoding="utf-8",
+    )
+    (hf_dir / "hyperframes.json").write_text(
+        json.dumps({"version": 1, "fps": kit["fps"], "width": kit["width"], "height": kit["height"]}, indent=2),
+        encoding="utf-8",
+    )
+
+    for target_file, content in pending_scene_files:
+        target_file.write_text(content, encoding="utf-8")
 
     # Fim parado opcional (segura_fim) sem quadros pretos
     ultimo_tag = ""
@@ -293,51 +358,6 @@ def compile_project_scenes(
     )
     hf_proj_json.write_text(json.dumps(hf_proj_data, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    # Legendas automáticas com animação na timeline principal
-    hidden_spans = [
-        (float(sc["start"]) - 0.08, float(sc["end"]))
-        for sc in spec.get("scenes", [])
-        if sc.get("hide_captions")
-    ]
-    cues = group_captions(
-        words,
-        rules,
-        hidden_spans=hidden_spans,
-        cut_points=cut_points,
-        duration=voice_dur,
-        face_segments=face_segments,
-        spec_captions=spec.get("captions"),
-        width=kit["width"],
-        height=kit["height"],
-    )
-
-    cap_divs: list[str] = []
-    cap_tl_lines: list[str] = []
-    for cue in cues:
-        cid = cue["id"]
-        dur_c = max(0.12, round(cue["ate"] - cue["de"], 3))
-        inner = escape(cue["texto"]) if cue["style"] == "padrao" else f'<span>{escape(cue["texto"])}</span>'
-        cap_divs.append(
-            f'<div class="cap caption-cue clip" id="{cid}" data-start="{cue["de"]:.3f}" '
-            f'data-duration="{dur_c:.3f}" data-track-index="1" data-track-kind="captions" '
-            f'data-timeline-label="Legenda · {escape(cue["texto"])}" '
-            f'style="top:{cue["y"]}px;font-size:{cue["font_px"]}px">{inner}</div>'
-        )
-        cap_tl_lines.append(
-            f'tl.fromTo("#{cid}",{{"opacity":0,"y":14}},{{"opacity":1,"y":0,"duration":0.12,"immediateRender":false}},{cue["de"]:g});'
-        )
-        cap_tl_lines.append(f'tl.set("#{cid}",{{"opacity":0}},{cue["ate"]:g});')
-
-    cam_lines = build_camera_events(
-        spec,
-        rules,
-        duration=total_dur,
-        cut_points=cut_points,
-        face_segments=face_segments,
-        width=kit["width"],
-        height=kit["height"],
-    )
-    sfx_clips = build_sfx_plan(settings, proj, hf_dir, spec, total_dur)
     sfx_tags = [
         f'<audio id="{c["id"]}" src="{escape(c["src"])}" data-start="{c["start"]:.3f}" '
         f'data-duration="{c["duration"]:.3f}" data-media-start="{c["media_start"]:.4f}" '
@@ -347,8 +367,13 @@ def compile_project_scenes(
         for i, c in enumerate(sfx_clips)
     ]
 
+    frame_init = (
+        'tl.fromTo("#frame",{"clipPath":"inset(0px 0px 0px 0px round 0px)","opacity":1},{"clipPath":"inset(0px 0px 0px 0px round 0px)","opacity":1,"duration":0.04,"ease":"none"},0);'
+        if spec.get("frame_events")
+        else 'tl.fromTo("#frame",{"opacity":1},{"opacity":1,"duration":0.04,"ease":"none"},0);'
+    )
     tl_init = [
-        'tl.fromTo("#frame",{"clipPath":"inset(0px 0px 0px 0px round 0px)","opacity":1},{"clipPath":"inset(0px 0px 0px 0px round 0px)","opacity":1,"duration":0.04,"ease":"none"},0);',
+        frame_init,
         'tl.fromTo(".camera",{"x":0.0,"y":0.0,"scale":1.0},{"x":0.0,"y":0.0,"scale":1.0,"duration":0.04,"ease":"none"},0);',
         'tl.fromTo("#bg",{"opacity":0},{"opacity":0,"duration":0.04,"ease":"none"},0);',
         'tl.fromTo("#borda",{"opacity":0},{"opacity":0,"duration":0.04,"ease":"none"},0);',

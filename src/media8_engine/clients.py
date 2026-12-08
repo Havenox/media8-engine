@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import AsyncExitStack
 import hashlib
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,7 @@ import httpx
 
 from media8_engine.config import Settings
 from media8_engine.gpu_lock import GpuLockManager
+from media8_engine.job_queue import report_job_stage
 
 
 class DownloaderProxyError(Exception):
@@ -267,9 +269,14 @@ async def render_project_via_hf(
     fps: int = 30,
     gpu: bool = True,
 ) -> dict[str, Any]:
-    """Dispara render direto no hf-renderer (:9847) sob GPU Lock e salva em output_mp4."""
+    """Dispara render direto no hf-renderer (:9847) sob GPU Lock e salva em output_mp4 via streaming."""
+    try:
+        project_dir_arg = project_hf_dir.resolve().relative_to(settings.projects_dir.resolve()).as_posix()
+    except ValueError:
+        project_dir_arg = str(project_hf_dir)
+
     payload = {
-        "projectDir": str(project_hf_dir),
+        "projectDir": project_dir_arg,
         "format": "mp4",
         "quality": quality,
         "fps": fps,
@@ -280,7 +287,10 @@ async def render_project_via_hf(
 
     output_mp4.parent.mkdir(parents=True, exist_ok=True)
     completed_evt: dict[str, Any] | None = None
+    last_stage_ts = 0.0
+    last_stage_pct = -1
     async with gpu_lock.hold(owner="media8-engine", service="hf-renderer", operation=f"render:{project_hf_dir.parent.name}"):
+        report_job_stage("hf_renderer:connecting")
         async with httpx.AsyncClient(timeout=1800.0) as client:
             async with client.stream(
                 "POST",
@@ -299,22 +309,47 @@ async def render_project_via_hf(
                         evt = json.loads(raw)
                     except ValueError:
                         continue
-                    if evt.get("type") == "complete":
+                    etype = evt.get("type")
+                    if etype == "progress":
+                        pct = int(evt.get("progress") or 0)
+                        now = time.monotonic()
+                        if pct >= last_stage_pct + 5 or (now - last_stage_ts) >= 3.0:
+                            frames = int(evt.get("framesRendered") or 0)
+                            total_frames = int(evt.get("totalFrames") or 0)
+                            stage_lbl = str(evt.get("stage") or "rendering")
+                            if total_frames > 0:
+                                report_job_stage(f"{stage_lbl}: {frames}/{total_frames} ({pct}%)")
+                            else:
+                                report_job_stage(f"{stage_lbl}: {pct}%")
+                            last_stage_ts = now
+                            last_stage_pct = pct
+                    elif etype == "queued":
+                        report_job_stage(f"hf_renderer:queued({evt.get('position', 0)})")
+                    elif etype == "complete":
                         completed_evt = evt
-                    elif evt.get("type") == "error":
+                    elif etype == "error":
                         raise RuntimeError(evt.get("error") or "Erro no hf-renderer")
 
             if not completed_evt or not completed_evt.get("outputUrl"):
                 raise RuntimeError("hf-renderer concluiu stream sem outputUrl")
 
-            dl = await client.get(
-                f"{settings.hf_renderer_url.rstrip('/')}{completed_evt['outputUrl']}",
-                headers=_headers(bearer=settings.hf_renderer_token),
-            )
-            dl.raise_for_status()
+            report_job_stage("hf_renderer:downloading")
             tmp = output_mp4.with_suffix(".part.mp4")
-            tmp.write_bytes(dl.content)
-            tmp.replace(output_mp4)
+            try:
+                async with client.stream(
+                    "GET",
+                    f"{settings.hf_renderer_url.rstrip('/')}{completed_evt['outputUrl']}",
+                    headers=_headers(bearer=settings.hf_renderer_token),
+                ) as dl:
+                    dl.raise_for_status()
+                    with tmp.open("wb") as fh:
+                        async for chunk in dl.aiter_bytes(1 << 20):
+                            if chunk:
+                                fh.write(chunk)
+                tmp.replace(output_mp4)
+            except Exception:
+                tmp.unlink(missing_ok=True)
+                raise
 
     return {
         "output_mp4": str(output_mp4),

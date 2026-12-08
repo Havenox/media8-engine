@@ -50,7 +50,7 @@ def _base_css(colors: dict[str, str], *, headline_top_px: int = 240, headline_fo
     .hl-w {{ display: inline-block; opacity: 0; margin: 0 8px; vertical-align: baseline; }}
     .hl-gold {{ font-family: 'TimesBoldItalic', serif; font-style: italic; color: {accent}; font-size: 68px; }}
     .live-grad {{ position: absolute; left: 0; right: 0; bottom: 0; height: 640px; background: linear-gradient(to top, {scrim} 0%, rgba(10,9,7,0.34) 54%, transparent 100%); opacity: 0; z-index: 1; pointer-events: none; }}
-    .live-stage {{ position: absolute; left: 145px; top: 1215px; width: 790px; text-align: center; z-index: 5; perspective: 900px; pointer-events: none; }}
+    .live-stage {{ position: absolute; left: 145px; top: 1215px; width: 790px; text-align: center; z-index: 5; pointer-events: none; }}
     .live-blk {{ position: absolute; left: 0; right: 0; top: 0; opacity: 0; text-shadow: 0 8px 30px rgba(6,5,4,0.96); }}
     .live-sm {{ display: block; font-size: 36px; line-height: 1.25; color: {accent}; margin-bottom: 6px; letter-spacing: 0.4px; }}
     .live-lg {{ display: block; font-size: 62px; line-height: 1.14; color: {cap_txt}; }}

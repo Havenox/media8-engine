@@ -22,6 +22,8 @@ class Settings(BaseSettings):
     scheduler_max_render_hf: int = 1
     scheduler_max_nvenc_fast: int = 3
     scheduler_max_heavy_streak: int = 5
+    scheduler_hf_vram_mb: int = 2000
+    scheduler_hf_ram_mb: int = 256
 
     # Serviços satélites
     bgr_url: str = "http://host.docker.internal:8765"

@@ -503,7 +503,10 @@ def build_sfx_plan(
     modo = str(spec.get("sfx_mode") or "motion")
     espaco = float(spec.get("sfx_min_gap_s") or 0.65)
     max_sons = spec.get("sfx_max_count")
-    plano = plano_sfx.montar(events, duration, modo, int(max_sons) if max_sons is not None else None, espaco, True, 0.0)
+    try:
+        plano = plano_sfx.montar(events, duration, modo, int(max_sons) if max_sons is not None else None, espaco, True, 0.0)
+    except plano_sfx.SfxError as exc:
+        raise ValueError(f"Erro no plano de SFX: {exc}") from exc
 
     recipe_dir = proj_dir / "recipe"
     recipe_dir.mkdir(parents=True, exist_ok=True)
@@ -602,7 +605,11 @@ def get_project_words_payload(
 
     cuts = load_cut_points(proj)
     duration = 0.0
-    for cand in (proj / "recipe" / "cut_timeline.json", proj / "derived" / "edit" / "cut_timeline.json"):
+    for cand in (
+        proj / "recipe" / "cut_timeline.json",
+        proj / "derived" / "cut_timeline.json",
+        proj / "derived" / "edit" / "cut_timeline.json",
+    ):
         if cand.is_file():
             try:
                 duration = float(json.loads(cand.read_text(encoding="utf-8")).get("duration") or 0.0)
@@ -656,5 +663,16 @@ def list_sfx_library(settings: Settings) -> dict[str, Any]:
             if p.is_file() and p.suffix.lower() in (".wav", ".mp3", ".m4a", ".flac") and p.name not in ("cash.wav", "click.wav", "coin.wav", "count.wav", "gears.wav", "keyboard.wav", "metal_hit.wav", "metal_riser.wav", "mouse_click.wav", "notification.wav", "pop.wav", "rise.wav", "snap.wav", "success.wav", "whoosh.wav"):
                 soundtracks.append({"name": p.name, "path": str(p), "size_bytes": p.stat().st_size})
 
-    return {"types_count": len(sfx_types), "sfx_types": sfx_types, "soundtracks": soundtracks}
+    return {
+        "types_count": len(sfx_types),
+        "sfx_types": sfx_types,
+        "levels": {
+            "destaque": -12.0,
+            "medio": -15.0,
+            "discreto": -18.0,
+            "baixo": -20.0,
+            "aliases": {"forte": "destaque", "alto": "destaque", "leve": "discreto", "suave": "discreto", "sutil": "discreto", "fraco": "discreto"},
+        },
+        "soundtracks": soundtracks,
+    }
 

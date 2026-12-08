@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import sqlite3
@@ -16,6 +17,17 @@ from typing import Any
 from fastapi import HTTPException
 
 logger = logging.getLogger(__name__)
+
+_current_stage_reporter: contextvars.ContextVar[Callable[[str], None] | None] = contextvars.ContextVar(
+    "m8_current_stage_reporter", default=None
+)
+
+
+def report_job_stage(stage: str) -> None:
+    """Atualiza o estágio do job assíncrono corrente, se houver."""
+    cb = _current_stage_reporter.get()
+    if cb is not None and stage:
+        cb(stage)
 
 
 class EngineJobQueue:
@@ -129,6 +141,7 @@ class EngineJobQueue:
                     (time.time(), job_id),
                 )
                 conn.commit()
+            token = _current_stage_reporter.set(lambda st: self.update_stage(job_id, st))
             try:
                 res = await coro_factory()
                 with self._lock, self._connect() as conn:
@@ -179,6 +192,7 @@ class EngineJobQueue:
                     )
                     conn.commit()
             finally:
+                _current_stage_reporter.reset(token)
                 self._tasks.pop(job_id, None)
                 self._cancelled.discard(job_id)
 
@@ -192,6 +206,20 @@ class EngineJobQueue:
             "operation": operation,
             "status": "queued",
         }
+
+    def update_stage(self, job_id: str, stage: str) -> None:
+        cleaned = str(stage or "").strip()[:160]
+        if not cleaned:
+            return
+        try:
+            with self._lock, self._connect() as conn:
+                conn.execute(
+                    "UPDATE engine_jobs SET stage = ? WHERE job_id = ? AND status = 'running'",
+                    (cleaned, job_id),
+                )
+                conn.commit()
+        except sqlite3.Error:
+            pass
 
     def get_job(self, job_id: str) -> dict[str, Any] | None:
         with self._lock, self._connect() as conn:
