@@ -88,15 +88,26 @@ async def transcribe_via_whisperx(
         "align": align,
         "vad_method": "silero",
     }
+    headers = _headers(api_key=settings.whisperx_api_key)
+    job_id: str | None = None
     async with gpu_lock.hold(owner="media8-engine", service="whisperx", operation=f"transcribe:{server_path.name}"):
         async with httpx.AsyncClient(timeout=900.0) as client:
-            r = await client.post(
-                f"{settings.whisperx_url.rstrip('/')}/v1/transcribe-json?wait=true",
-                json=payload,
-                headers=_headers(api_key=settings.whisperx_api_key),
-            )
-            r.raise_for_status()
-            return r.json()
+            try:
+                r = await client.post(
+                    f"{settings.whisperx_url.rstrip('/')}/v1/transcribe-json?wait=true",
+                    json=payload,
+                    headers=headers,
+                )
+                r.raise_for_status()
+                data = r.json()
+                job_id = data.get("job_id")
+                return data
+            finally:
+                if job_id:
+                    try:
+                        await client.delete(f"{settings.whisperx_url.rstrip('/')}/v1/jobs/{job_id}", headers=headers)
+                    except Exception:
+                        pass
 
 
 async def analyze_reference_via_rea(
@@ -117,15 +128,26 @@ async def analyze_reference_via_rea(
         "packaging": packaging,
         "engine": "hyperframes",
     }
+    headers = _headers(api_key=settings.rea_video_api_key)
+    job_id: str | None = None
     async with gpu_lock.hold(owner="media8-engine", service="rea-video", operation=f"decompose:{server_path.name}"):
         async with httpx.AsyncClient(timeout=900.0) as client:
-            r = await client.post(
-                f"{settings.rea_video_url.rstrip('/')}/v1/decompose-json?wait=true",
-                json=payload,
-                headers=_headers(api_key=settings.rea_video_api_key),
-            )
-            r.raise_for_status()
-            return r.json()
+            try:
+                r = await client.post(
+                    f"{settings.rea_video_url.rstrip('/')}/v1/decompose-json?wait=true",
+                    json=payload,
+                    headers=headers,
+                )
+                r.raise_for_status()
+                data = r.json()
+                job_id = data.get("job_id")
+                return data
+            finally:
+                if job_id:
+                    try:
+                        await client.delete(f"{settings.rea_video_url.rstrip('/')}/v1/jobs/{job_id}", headers=headers)
+                    except Exception:
+                        pass
 
 
 async def cutout_via_bgremover(
@@ -161,6 +183,7 @@ async def cutout_via_bgremover(
         "profile": profile,
         "concat": False,
         "output_name": out_path.name,
+        "ephemeral": True,
         "clips": [clip_cfg],
     }
 
@@ -181,40 +204,44 @@ async def cutout_via_bgremover(
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     headers = _headers(api_key=settings.bgr_api_key)
+    job_id: str | None = None
     async with gpu_lock.hold(owner="media8-engine", service="background-remover", operation=f"cutout:{clip_path.name}"):
         async with httpx.AsyncClient(timeout=900.0) as client:
-            with clip_path.open("rb") as f_bin:
-                files = {"files": (clip_path.name, f_bin, "video/mp4")}
-                data = {"config": json.dumps(config_obj)}
-                r = await client.post(f"{settings.bgr_url.rstrip('/')}/v1/jobs", files=files, data=data, headers=headers)
-                r.raise_for_status()
-                job = r.json()
-            job_id = job["job_id"]
-
-            import asyncio
-
-            final_status: dict[str, Any] = {}
-            for _ in range(360):
-                sr = await client.get(f"{settings.bgr_url.rstrip('/')}/v1/jobs/{job_id}", headers=headers)
-                sr.raise_for_status()
-                final_status = sr.json()
-                if final_status["status"] == "completed":
-                    break
-                if final_status["status"] in ("failed", "cancelled"):
-                    raise RuntimeError(f"bgremover falhou: {final_status.get('error')}")
-                await asyncio.sleep(1.5)
-            else:
-                raise TimeoutError(f"bgremover timeout para job {job_id}")
-
-            dl = await client.get(f"{settings.bgr_url.rstrip('/')}/v1/jobs/{job_id}/download", headers=headers)
-            dl.raise_for_status()
-            tmp = out_path.with_suffix(".part" + out_path.suffix)
-            tmp.write_bytes(dl.content)
-            tmp.replace(out_path)
             try:
-                await client.delete(f"{settings.bgr_url.rstrip('/')}/v1/jobs/{job_id}", headers=headers)
-            except Exception:
-                pass
+                with clip_path.open("rb") as f_bin:
+                    files = {"files": (clip_path.name, f_bin, "video/mp4")}
+                    data = {"config": json.dumps(config_obj)}
+                    r = await client.post(f"{settings.bgr_url.rstrip('/')}/v1/jobs", files=files, data=data, headers=headers)
+                    r.raise_for_status()
+                    job = r.json()
+                job_id = job["job_id"]
+
+                import asyncio
+
+                final_status: dict[str, Any] = {}
+                for _ in range(360):
+                    sr = await client.get(f"{settings.bgr_url.rstrip('/')}/v1/jobs/{job_id}", headers=headers)
+                    sr.raise_for_status()
+                    final_status = sr.json()
+                    if final_status["status"] == "completed":
+                        break
+                    if final_status["status"] in ("failed", "cancelled"):
+                        raise RuntimeError(f"bgremover falhou: {final_status.get('error')}")
+                    await asyncio.sleep(1.5)
+                else:
+                    raise TimeoutError(f"bgremover timeout para job {job_id}")
+
+                dl = await client.get(f"{settings.bgr_url.rstrip('/')}/v1/jobs/{job_id}/download", headers=headers)
+                dl.raise_for_status()
+                tmp = out_path.with_suffix(".part" + out_path.suffix)
+                tmp.write_bytes(dl.content)
+                tmp.replace(out_path)
+            finally:
+                if job_id:
+                    try:
+                        await client.delete(f"{settings.bgr_url.rstrip('/')}/v1/jobs/{job_id}", headers=headers)
+                    except Exception:
+                        pass
 
     meta_payload = {
         "cached": False,

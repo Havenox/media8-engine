@@ -424,33 +424,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         src = _resolve_within(proj, req.source_rel)
         clip_tmp = proj / "derived" / "cutouts" / f".src_{Path(req.output_name).stem}.mp4"
         clip_tmp.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(
-            ["ffmpeg", "-v", "error", "-y", "-ss", f"{req.start:.3f}", "-i", str(src), "-t", f"{req.duration:.3f}",
-             "-c:v", "h264_nvenc" if cfg.media8_use_nvenc else "libx264", "-preset", "p4" if cfg.media8_use_nvenc else "veryfast",
-             "-an", "-pix_fmt", "yuv420p", str(clip_tmp)],
-            check=True,
-        )
-        ext = ".webm" if req.profile == "webm-alpha" else ".mov"
-        out_name = req.output_name if req.output_name.endswith(ext) else f"{req.output_name}{ext}"
-        out_file = proj / "derived" / "cutouts" / out_name
-        res = await clients.cutout_via_bgremover(
-            cfg,
-            gpu_lock,
-            clip_path=clip_tmp,
-            out_path=out_file,
-            mode=req.mode,
-            prompts=req.prompts,
-            exclude_prompts=req.exclude_prompts,
-            points=req.points,
-            profile=req.profile,
-            feather_px=req.feather_px,
-            morph_close_px=req.morph_close_px,
-            fill_holes_max_area=req.fill_holes_max_area,
-        )
-        hf_cutouts = proj / "hf" / "assets" / "cutouts"
-        hf_cutouts.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(out_file, hf_cutouts / out_name)
-        return {**res, "hf_asset": f"assets/cutouts/{out_name}"}
+        try:
+            subprocess.run(
+                ["ffmpeg", "-v", "error", "-y", "-ss", f"{req.start:.3f}", "-i", str(src), "-t", f"{req.duration:.3f}",
+                 "-c:v", "h264_nvenc" if cfg.media8_use_nvenc else "libx264", "-preset", "p4" if cfg.media8_use_nvenc else "veryfast",
+                 "-an", "-pix_fmt", "yuv420p", str(clip_tmp)],
+                check=True,
+            )
+            ext = ".webm" if req.profile == "webm-alpha" else ".mov"
+            out_name = req.output_name if req.output_name.endswith(ext) else f"{req.output_name}{ext}"
+            out_file = proj / "derived" / "cutouts" / out_name
+            res = await clients.cutout_via_bgremover(
+                cfg,
+                gpu_lock,
+                clip_path=clip_tmp,
+                out_path=out_file,
+                mode=req.mode,
+                prompts=req.prompts,
+                exclude_prompts=req.exclude_prompts,
+                points=req.points,
+                profile=req.profile,
+                feather_px=req.feather_px,
+                morph_close_px=req.morph_close_px,
+                fill_holes_max_area=req.fill_holes_max_area,
+            )
+            hf_cutouts = proj / "hf" / "assets" / "cutouts"
+            hf_cutouts.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(out_file, hf_cutouts / out_name)
+            return {**res, "hf_asset": f"assets/cutouts/{out_name}"}
+        finally:
+            clip_tmp.unlink(missing_ok=True)
 
     @app.post("/v1/ingest-url", dependencies=[Depends(require_api_key)])
     async def ingest_url_endpoint(req: IngestUrlRequest):
