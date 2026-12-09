@@ -10,42 +10,14 @@ from typing import Any
 
 from media8_engine.config import Settings
 
-DEFAULTS_PADRAO_OURO_V2: dict[str, Any] = {
-    "id": "padrao-ouro-v2",
-    "aspect": "9:16",
-    "width": 1080,
-    "height": 1920,
-    "fps": 30,
-    "colors": {
-        "bg_paper": "#FEF9F3",
-        "ink": "#2A241E",
-        "accent": "#E6D2A8",
-        "accent_secondary": "#B8863B",
-        "warn": "#FF7E6B",
-        "caption_text": "#F7F4EE",
-        "scrim_rgba": "rgba(10,9,7,0.84)",
-    },
-    "rules": {
-        "caption_font_px": 66,
-        "caption_single_line": True,
-        "caption_max_chars": 22,
-        "caption_max_words": 3,
-        "caption_style": "discreta",
-        "caption_y_default": 1280,
-        "no_zoom_out": True,
-        "zoom_in_duration_s": 0.58,
-        "zoom_in_ease": "power2.inOut",
-        "zoom_min_gap_s": 4.5,
-        "zoom_scale": 1.15,
-        "split_min_s": 5.0,
-        "split_max_s": 12.0,
-        "split_top_height_px": 940,
-        "fg_mask_bottom_feather": "48%..68%",
-        "max_narrator_absence_s": 4.0,
-        "graphic_start_delay_s": 0.0,
-        "bgremover_keep_fg_prompts": ["person", "microphone", "microphone stand"],
-    },
-}
+from . import edit_presets, recipe
+
+# Alias de compatibilidade para quem importa as regras antigas diretamente.
+DEFAULTS_PADRAO_OURO_V2 = recipe.project_view(
+    edit_presets.read(edit_presets.SEED / "media8-preset-v1" / "1.0.0.json")["engine_params"],
+    "padrao-ouro-v2",
+)
+DEFAULTS_PADRAO_OURO_V2["aspect"] = "9:16"
 
 _KIT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,62}$")
 _ASPECT_DIMS = {"9:16": (1080, 1920), "16:9": (1920, 1080), "1:1": (1080, 1080)}
@@ -91,16 +63,10 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
 
 
 def resolve_brand_kit(settings: Settings, proj_dir: Path, brand_kit_id: str | None = None) -> dict[str, Any]:
-    """3 camadas: Defaults Padrão Ouro v2 -> library/brand-kits/<id>.json -> recipe/overrides.json."""
+    """Leitura do formato histórico para clientes anteriores."""
     merged = json.loads(json.dumps(DEFAULTS_PADRAO_OURO_V2))
-    kit_name = brand_kit_id or "consultorio-elegancia"
-    lib_kit = settings.library_dir / "brand-kits" / f"{kit_name}.json"
-    if lib_kit.is_file():
-        data = json.loads(lib_kit.read_text(encoding="utf-8"))
-        if data.get("inherits") and (settings.library_dir / "brand-kits" / f"{data['inherits']}.json").is_file():
-            parent_data = json.loads((settings.library_dir / "brand-kits" / f"{data['inherits']}.json").read_text(encoding="utf-8"))
-            merged = deep_merge(merged, parent_data)
-        merged = deep_merge(merged, data)
+    if brand_kit_id:
+        merged = deep_merge(merged, recipe.legacy_kit(settings.library_dir, brand_kit_id))
 
     proj_kit = proj_dir / "recipe" / "brand-kit.json"
     if proj_kit.is_file():
@@ -138,20 +104,7 @@ def list_brand_kits(settings: Settings) -> list[dict[str, Any]]:
                 )
             except Exception:
                 continue
-    if not out:
-        out.append(
-            {
-                "id": DEFAULTS_PADRAO_OURO_V2["id"],
-                "name": "Padrão Ouro v2 (Default)",
-                "version": 1,
-                "inherits": None,
-                "aspect": DEFAULTS_PADRAO_OURO_V2["aspect"],
-                "colors": DEFAULTS_PADRAO_OURO_V2["colors"],
-                "grade_preset": "natural",
-                "editorial_directives_count": 0,
-                "avoid_rules_count": 0,
-            }
-        )
+    out.extend(edit_presets.catalog(settings.library_dir, "Brand-Kit"))
     return out
 
 
@@ -330,6 +283,17 @@ def record_project_feedback(settings: Settings, project_id: str, payload: dict[s
     if top_rule_keys:
         normalized_patch["rules"] = deep_merge(normalized_patch.get("rules") or {}, top_rule_keys)
 
+    profile_patch = {key: rule_patch[key] for key in ("identity_tokens", "editorial_defaults") if key in rule_patch}
+    if profile_patch:
+        if set(profile_patch) != set(rule_patch):
+            raise ValueError("Separe regras legadas das alterações de Brand-Kit.")
+        current = recipe.resolve_project(settings, project_id)
+        edit_presets.validate({"schema_version": 1, "type": "Brand-Kit", "id": "feedback",
+                               "version": "1.0.0", "identity_tokens": {}, "editorial_defaults": {},
+                               **profile_patch}, settings.library_dir)
+        normalized_patch = dict(profile_patch.get("editorial_defaults", {}).get(current["category"], {}))
+        if "identity_tokens" in profile_patch:
+            normalized_patch["identity"] = profile_patch["identity_tokens"]
     add_dirs = list(payload.get("add_editorial_directives") or [])
     add_avoid = list(payload.get("add_avoid_rules") or [])
     promote_kit = payload.get("promote_to_brand_kit")
@@ -349,7 +313,9 @@ def record_project_feedback(settings: Settings, project_id: str, payload: dict[s
         overrides_updated = True
 
     evolved_info: dict[str, Any] | None = None
-    if promote_kit:
+    if promote_kit and profile_patch:
+        evolved_info = edit_presets.evolve_kit(settings.library_dir, promote_kit, profile_patch)
+    elif promote_kit:
         evolve_payload: dict[str, Any] = {
             "source_project": project_id,
             "reason": str(payload.get("note") or ""),

@@ -36,32 +36,28 @@ import corte_por_onda as onda  # noqa: E402
 import respiros  # noqa: E402
 from common import fmt_time, probe_video, require_binary  # noqa: E402
 
-ALVO_LUFS, MARGEM_LUFS, PICO_MAX_DB = -14.0, 1.5, -1.0
-PRETO_MIN_S = 0.1
-PRETO_INICIO_S = 0.1       # black this short at the very start (the first frame) is the video opening
+# Recebida por processo, sem estado compartilhado entre jobs.
+POLICY: dict
+CANVAS: dict
 BLOCOS_DE_MATERIAL = ("prova", "contida", "comparar", "tela_verde")   # footage of the person: its text is not ours
-ZONA = (140, 230, 940, 1530)          # x0, y0, x1, y1 on 1080x1920
 BORDA_PX = 24                         # text closer than this to the edge of the frame is "touching"
 CONF_MIN = 0.5
 FOLGA_PX = 6                          # the reader's box is not exact
 
 
 def zona_para(w: int, h: int) -> tuple[int, int, int, int] | None:
-    """The safe zone scaled to the video size; only defined for vertical 9:16 (other formats have wider margins)."""
-    if abs(w / h - 9 / 16) > 0.02:
-        return None
-    k = w / 1080
-    return tuple(round(v * k) for v in ZONA)  # type: ignore[return-value]
+    factors = (w / CANVAS["width"], h / CANVAS["height"])
+    return tuple(round(v * factors[i % 2]) for i, v in enumerate(POLICY["safe_box"]))
 
 
 def quadros_pretos(video: Path, dur: float) -> list[tuple[float, float]]:
     r = subprocess.run(["ffmpeg", "-nostdin", "-v", "info", "-i", str(video), "-vf",
-                        f"blackdetect=d={PRETO_MIN_S - 0.02:.2f}:pix_th=0.06", "-an", "-f", "null", "-"],
+                        f"blackdetect=d={POLICY['black_s']:.2f}:pix_th=0.06", "-an", "-f", "null", "-"],
                        capture_output=True, text=True)
     out = []
     for m in re.finditer(r"black_start:([\d.]+)\s+black_end:([\d.]+)", r.stderr):
         a, b = float(m[1]), float(m[2])
-        if a < 0.05 and b - a <= PRETO_INICIO_S + 0.05:
+        if a < 0.05 and b - a <= POLICY["black_s"]:
             continue
         out.append((a, b))
     return out
@@ -69,7 +65,7 @@ def quadros_pretos(video: Path, dur: float) -> list[tuple[float, float]]:
 
 def volume(video: Path, completo: bool = False) -> dict:
     r = subprocess.run(["ffmpeg", "-nostdin", "-v", "info", "-i", str(video), "-vn", "-af",
-                        "loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json", "-f", "null", "-"],
+                        f"loudnorm=I={POLICY['lufs']}:TP={POLICY['normalize_tp']}:LRA=11:print_format=json", "-f", "null", "-"],
                        capture_output=True, text=True)
     m = re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", r.stderr, re.S)
     if not m:
@@ -86,7 +82,7 @@ def ajustar_volume(video: Path) -> Path:
     d = volume(video, completo=True)["_loudnorm"]
     antes = video.with_name(video.stem + "_antes_do_volume" + video.suffix)
     novo = video.with_name(video.stem + "_novo_volume" + video.suffix)
-    af = ("loudnorm=I=-14:TP=-1.5:LRA=11:linear=true:"
+    af = (f"loudnorm=I={POLICY['lufs']}:TP={POLICY['normalize_tp']}:LRA=11:linear=true:"
           f"measured_I={d['input_i']}:measured_TP={d['input_tp']}:measured_LRA={d['input_lra']}:"
           f"measured_thresh={d['input_thresh']}:offset={d['target_offset']}")
     r = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(video), "-map", "0:v", "-map", "0:a",
@@ -205,7 +201,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ajustar-volume", action="store_true",
                     help="se só o volume estiver fora, regrava o áudio em -14 LUFS (sem novo render) e mede de novo")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--policy", required=True, type=json.loads)
     a = ap.parse_args(argv)
+    global POLICY, CANVAS
+    POLICY, CANVAS = a.policy["qa"], a.policy["canvas"]
+    ALVO_LUFS, MARGEM_LUFS, PICO_MAX_DB = POLICY["lufs"], POLICY["tolerance_lu"], POLICY["peak_dbtp"]
     if not a.video.is_file():
         print(f"ERRO: não achei {a.video}", file=sys.stderr)
         return 2
@@ -225,10 +225,12 @@ def main(argv: list[str] | None = None) -> int:
             vol = volume(a.video)
         db = onda.envelope(a.video, None)
         th = onda.threshold(db)
-        resp = respiros.find(db, th, respiros.MIN_S)
+        measured = respiros.find(db, th, POLICY["silence_s"])
+        resp = [span for span in measured if not any(start <= span[0] and span[1] <= end
+                for start, end in POLICY.get("intentional_silences", []))]
         fim_voz = fim_da_fala(cfg, dur)
         resp_fim = []
-        if fim_voz is not None:                 # silence after the last word is the still end / the card, not a breath
+        if POLICY["ignore_tail_silence"] and fim_voz is not None:                 # silence after the last word is the still end / the card, not a breath
             resp_fim = [r for r in resp if r[0] >= fim_voz - 0.3]
             resp = [r for r in resp if r not in resp_fim]
         txt = texto_fora(a.video, W, H, a.fps, faixas_de_material(cfg, a.projeto, dur))
@@ -259,7 +261,10 @@ def main(argv: list[str] | None = None) -> int:
         saida = None
         print(f"aviso: não montei a folha de quadros ({e})", file=sys.stderr)
 
-    rel = {"passou": not falhas, "falhas": falhas, "duracao": round(dur, 2), "volume": vol,
+    keys = {"quadro":"black", "volume":"lufs", "pico":"peak", "respiro:":"silence", "texto":"safe_box"}
+    alerts = [msg for msg in falhas if POLICY.get("severities", {}).get(keys.get(msg.split()[0])) == "warning"]
+    falhas = [msg for msg in falhas if msg not in alerts]
+    rel = {"silences": measured, "black": pretos, "text": txt, "warnings": alerts, "passou": not falhas, "falhas": falhas, "duracao": round(dur, 2), "volume": vol,
            "limiar_respiro_db": th, "leitor_de_texto": txt["leitor"], "folha": str(saida) if saida else None}
     if a.json:
         print(json.dumps(rel, ensure_ascii=False))
@@ -268,7 +273,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  quadro preto: {'nenhum' if not pretos else len(pretos)}")
     print(f"  volume: {vol['lufs']:.1f} LUFS, pico {vol['pico_db']:.1f} dBTP"
           + (f" (ajustado; o original ficou em {volume_ajustado.name})" if volume_ajustado else ""))
-    print(f"  respiros de 0,25 s ou mais: {'nenhum' if not resp else len(resp)}"
+    print(f"  respiros de {POLICY['silence_s']} s ou mais: {'nenhum' if not resp else len(resp)}"
           + (f" (o silêncio do fim, {resp_fim[-1][1] - resp_fim[0][0]:.1f} s, é o fim parado ou o cartão e não conta)" if resp_fim else ""))
     if txt["leitor"] is None:
         print("  texto na tela: NÃO conferido (sem leitor de texto neste computador; olhe a folha de quadros)")

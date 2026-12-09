@@ -1,4 +1,4 @@
-"""Módulo scene-builder: compilador em 3 camadas (Padrão Ouro v2 -> brand-kit.json -> overrides) com lock por cena."""
+"""Compilador de uma receita resolvida com preservação de cenas bloqueadas."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from html import escape
 from pathlib import Path
 from typing import Any
 
+from . import recipe
 from media8_engine.brand_kits import (
     DEFAULTS_PADRAO_OURO_V2,
     deep_merge as _deep_merge,
@@ -33,14 +34,18 @@ from media8_engine.wave_cutter import load_cut_points
 
 def validate_spec(spec: dict[str, Any], rules: dict[str, Any]) -> list[str]:
     errors: list[str] = []
-    lock_wins = split_lock_windows(spec)
+    camera = rules["camera"]
+    lock_wins = split_lock_windows(spec) if camera["lock_split"] else []
     last_zoom_t = -999.0
     for z in spec.get("zooms", []):
-        if z.get("volta"):
+        if z.get("volta") and rules["no_zoom_out"]:
             errors.append(f"Zoom em {z.get('t', z.get('em'))}s usa volta=true (Regra: zero zoom out).")
         dur_z = float(z.get("duration", z.get("duracao", rules["zoom_in_duration_s"])))
-        if dur_z < 0.45:
-            errors.append(f"Zoom em {z.get('t', z.get('em'))}s tem duração < 0,45s (Regra: suave >= 450-580ms).")
+        if dur_z <= 0 or dur_z < camera["min_duration_s"]:
+            minimum = str(camera["min_duration_s"]).replace(".", ",")
+            errors.append(f"Zoom em {z.get('t', z.get('em'))}s tem duração < {minimum}s.")
+        if float(z.get("scale", z.get("escala", camera["scale_peak"]))) < camera["min_scale"]:
+            errors.append("Escala inferior ao mínimo definido pelo edit-preset.")
         t = float(z.get("t", z.get("em", 0.0)))
         if t - last_zoom_t < float(rules["zoom_min_gap_s"]):
             errors.append(f"Zoom em {t:.2f}s a menos de {rules['zoom_min_gap_s']}s do zoom anterior ({last_zoom_t:.2f}s).")
@@ -56,12 +61,15 @@ def validate_spec(spec: dict[str, Any], rules: dict[str, Any]) -> list[str]:
         if dur <= 0:
             errors.append(f"Cena {sc.get('id')} possui duração <= 0.")
         if stype == "split_3_layer" and not sc.get("allow_short_split"):
+            if "split_min_s" not in rules:
+                errors.append("Split desativado na receita.")
+                continue
             eff_split = float(sc.get("split_duration_s", dur))
             if dur < float(rules["split_min_s"]) or eff_split < float(rules["split_min_s"]):
                 errors.append(
-                    f"Cena split {sc.get('id')} tem {min(dur, eff_split):.2f}s (< {rules['split_min_s']}s; Regra: splits entre 5-12s)."
+                    f"Cena split {sc.get('id')} tem {min(dur, eff_split):.2f}s (< {rules['split_min_s']}s)."
                 )
-        if (stype == "topic_card" or (stype == "cinema_25d" and not sc.get("cutout_src"))) and float(
+        if "max_narrator_absence_s" in rules and (stype == "topic_card" or (stype == "cinema_25d" and not sc.get("cutout_src"))) and float(
             sc.get("full_screen_s", dur)
         ) > float(rules["max_narrator_absence_s"]):
             errors.append(
@@ -69,8 +77,8 @@ def validate_spec(spec: dict[str, Any], rules: dict[str, Any]) -> list[str]:
             )
 
     hold_end = float(spec.get("hold_end_s") or 0.0)
-    if hold_end < 0.0 or hold_end > 6.0:
-        errors.append(f"hold_end_s ({hold_end:.2f}s) deve estar entre 0 e 6 segundos.")
+    if hold_end < 0.0 or ("max_hold_s" in rules and hold_end > rules["max_hold_s"]):
+        errors.append(f"hold_end_s ({hold_end:.2f}s) fora do intervalo permitido.")
     return errors
 
 
@@ -155,33 +163,60 @@ def _collect_asset_warnings(hf_dir: Path, spec: dict[str, Any], has_faces: bool)
     return warnings
 
 
-def compile_project_scenes(
+def compile_project_scenes(settings: Settings, project_id: str, spec: dict[str, Any], *, force_unlocked_only: bool = True):
+    """Serializa revisões do projeto e restaura os arquivos compilados em caso de falha."""
+    if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", project_id):
+        raise ValueError("project_id inválido")
+    project = settings.projects_dir / project_id
+    with recipe.publication(project):
+        from .legacy_recipe import approved_output, preserve_output
+        archived = approved_output(project, spec)
+        result = _compile(settings, project_id, spec, force_unlocked_only=force_unlocked_only)
+        if archived:
+            preserve_output(project, archived)
+            result["preserved_legacy_output"] = True
+        return result
+
+
+def _compile(
     settings: Settings,
     project_id: str,
     spec: dict[str, Any],
     *,
     force_unlocked_only: bool = True,
 ) -> dict[str, Any]:
+    if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", project_id):
+        raise ValueError("project_id inválido")
     proj = settings.projects_dir / project_id
     hf_dir = proj / "hf"
     cenas_dir = hf_dir / "compositions" / "cenas"
 
-    kit = resolve_brand_kit(settings, proj, spec.get("brand_kit"))
+    resolved = recipe.resolve_project(settings, project_id, spec)
+    effective = resolved["effective"]
+    kit = recipe.project_view(effective, resolved["brand_kit"])
     rules = kit["rules"]
     errors = validate_spec(spec, rules)
     if errors:
-        raise ValueError("Violações do Padrão Ouro v2:\n- " + "\n- ".join(errors))
+        raise ValueError("Violações da receita:\n- " + "\n- ".join(errors))
 
     cut_mp4 = hf_dir / "assets" / "cut.mp4"
     voice_dur = float(spec.get("duration") or 0.0)
     if voice_dur <= 0:
         voice_dur = _probe_duration(cut_mp4)
     if voice_dur <= 0:
-        voice_dur = 30.0
+        voice_dur = max((float(sc["end"]) for sc in spec.get("scenes", [])), default=0.0)
+        if voice_dur <= 0:
+            raise ValueError("Informe a duração ou uma mídia válida.")
 
     hold_end_s = float(spec.get("hold_end_s") or 0.0)
     end_card = spec.get("end_card") or {}
-    end_card_s = float(end_card.get("seconds", 1.8)) if end_card.get("enabled") else 0.0
+    end_card_s = 0.0
+    if end_card.get("enabled"):
+        seconds = end_card.get("seconds", effective.get("timing", {}).get("end_card_s"))
+        if seconds is None:
+            raise ValueError("Informe a duração do cartão final.")
+        end_card_s = float(seconds)
+        spec = {**spec, "end_card": {**end_card, "seconds": end_card_s}}
     total_dur = round(voice_dur + hold_end_s + end_card_s, 3)
 
     words, timing_source = load_project_words(proj, spec)
@@ -195,18 +230,20 @@ def compile_project_scenes(
     pending_scene_files: list[tuple[Path, str]] = []
     colors = kit["colors"]
     cenas_colors = {
-        "papel": colors.get("bg_paper", "#FEF9F3"),
-        "destaque": colors.get("accent", "#E6D2A8"),
-        "tinta": colors.get("ink", "#2A241E"),
-        "vermelho": colors.get("warn", "#FF7E6B"),
+        "papel": colors["bg_paper"],
+        "destaque": colors["accent"],
+        "tinta": colors["ink"],
+        "vermelho": colors.get("warn", colors["accent"]),
     }
 
     for idx, sc in enumerate(spec.get("scenes", [])):
         sid = str(sc["id"])
+        if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", sid):
+            raise ValueError("ID de cena inválido")
         cena_file = cenas_dir / f"{sid}.html"
         is_locked = bool(sc.get("locked", False))
         stype = sc.get("type", "live_camera")
-        if is_locked and force_unlocked_only and cena_file.is_file():
+        if is_locked and cena_file.is_file():
             locked_ids.append(sid)
         elif stype == "custom_html":
             if sc.get("html") and not (is_locked and force_unlocked_only):
@@ -233,7 +270,7 @@ def compile_project_scenes(
             "duracao": round(max(0.1, s1 - s0), 3),
             "largura": kit["width"],
             "altura": kit["height"],
-            "seguro": [140, 230, 940, 1530],
+            "seguro": effective["qa"]["safe_box"],
             "cores": cenas_colors,
             "rosto": face_box_px(face_segments, s0 + 0.02, width=kit["width"], height=kit["height"]),
             "palavras": [
@@ -250,14 +287,15 @@ def compile_project_scenes(
         for sc in spec.get("scenes", [])
         if sc.get("hide_captions")
     ]
-    cues = group_captions(
+    cues = [] if not effective.get("caption", {}).get("enabled") else group_captions(
         words,
         rules,
         hidden_spans=hidden_spans,
         cut_points=cut_points,
         duration=voice_dur,
         face_segments=face_segments,
-        spec_captions=spec.get("captions"),
+        spec_captions={key: value for key, value in (spec.get("captions") or {}).items()
+                       if key not in {"style", "font_px", "max_chars", "max_words", "y"}},
         width=kit["width"],
         height=kit["height"],
     )
@@ -288,7 +326,15 @@ def compile_project_scenes(
         width=kit["width"],
         height=kit["height"],
     )
-    sfx_clips = build_sfx_plan(settings, proj, hf_dir, spec, total_dur)
+    audio = effective.get("audio", {})
+    voice_volume = 1.0
+    sound_spec = dict(spec)
+    if audio.get("enabled"):
+        voice_volume = 0.0 if audio["voice"] == "mute" else 10 ** (audio.get("gain_db", 0) / 20)
+        sound_spec.setdefault("sfx_mode", audio["sfx"])
+        if "min_gap_s" in audio:
+            sound_spec.setdefault("sfx_min_gap_s", audio["min_gap_s"])
+    sfx_clips = build_sfx_plan(settings, proj, hf_dir, sound_spec, total_dur)
 
     # A partir daqui todas as validações passaram: materializa diretórios e arquivos
     cenas_dir.mkdir(parents=True, exist_ok=True)
@@ -372,9 +418,10 @@ def compile_project_scenes(
         if spec.get("frame_events")
         else 'tl.fromTo("#frame",{"opacity":1},{"opacity":1,"duration":0.04,"ease":"none"},0);'
     )
+    scale_from = effective["camera"]["scale_from"]
     tl_init = [
         frame_init,
-        'tl.fromTo(".camera",{"x":0.0,"y":0.0,"scale":1.0},{"x":0.0,"y":0.0,"scale":1.0,"duration":0.04,"ease":"none"},0);',
+        f'tl.fromTo(".camera",{{"x":0.0,"y":0.0,"scale":{scale_from}}},{{"x":0.0,"y":0.0,"scale":{scale_from},"duration":0.04,"ease":"none"}},0);',
         'tl.fromTo("#bg",{"opacity":0},{"opacity":0,"duration":0.04,"ease":"none"},0);',
         'tl.fromTo("#borda",{"opacity":0},{"opacity":0,"duration":0.04,"ease":"none"},0);',
     ]
@@ -387,12 +434,25 @@ def compile_project_scenes(
     gsap_src = "assets/gsap.min.js" if has_local_gsap else "https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js"
     title = escape(spec.get("title") or project_id)
     bg_css = f"background-color:{colors.get('bg_paper', '#FEF9F3')};"
-    cap_style = cues[0]["style"] if cues else str((spec.get("captions") or {}).get("style") or rules.get("caption_style", "discreta"))
-    cap_css = (
-        '.cap{position:absolute;left:145px;right:145px;text-align:center;white-space:nowrap;opacity:0;z-index:50;font-family:PoppinsBold,Montserrat,sans-serif;font-weight:900;color:#ffffff;letter-spacing:.5px;-webkit-text-stroke:10px #2A241E;paint-order:stroke fill;text-shadow:0 6px 18px rgba(0,0,0,.45)}'
-        if cap_style == "padrao"
-        else f'.cap{{position:absolute;left:145px;right:145px;text-align:center;white-space:nowrap;opacity:0;z-index:50;font-family:PoppinsBold,Montserrat,sans-serif}}\n  .cap span{{display:inline-block;white-space:nowrap;font-weight:700;color:{colors["caption_text"]};line-height:1.06;text-shadow:0 6px 24px rgba(15,12,8,.88),0 2px 6px rgba(0,0,0,.96)}}'
-    )
+    caption = effective.get("caption", {})
+    identity = effective["identity"]
+    cap_css = ""
+    if caption.get("enabled"):
+        margin = caption["margin_px"]
+        wrap = "nowrap" if caption["max_lines"] == 1 else "normal"
+        cap_css = (
+            f'.cap{{position:absolute;left:{margin}px;right:{margin}px;text-align:center;white-space:{wrap};'
+            f'opacity:0;z-index:50;font-family:{identity["font"]},{identity["fallback_font"]},sans-serif;'
+            f'color:{identity["caption"]};font-weight:{caption.get("weight", "inherit")}}}'
+        )
+        if caption["style"] == "padrao" and "stroke_px" in caption:
+            cap_css += f'.cap{{-webkit-text-stroke:{caption["stroke_px"]}px {identity["ink"]};paint-order:stroke fill}}'
+        variant = "standard_" if caption["style"] == "padrao" else ""
+        shadow = caption.get(variant + "shadow", "none")
+        weight = caption.get(variant + "weight", "inherit")
+        color = caption.get(variant + "color", identity["caption"])
+        cap_css += f'.cap{{text-shadow:{shadow};font-weight:{weight};color:{color}}}'
+        cap_css += '.cap span{display:inline-block;line-height:1.06}'
 
     html_out = f"""<!DOCTYPE html>
 <html lang="pt-BR"><head>
@@ -431,7 +491,7 @@ def compile_project_scenes(
   {"".join(cap_divs)}
 </div>
 </div>
-<audio id="voz" src="assets/cut.mp4" data-start="0" data-duration="{voice_dur:.3f}" data-media-start="0.0" data-track-index="80" data-timeline-label="Voz"></audio>
+<audio id="voz" data-volume="{voice_volume:g}" src="assets/cut.mp4" data-start="0" data-duration="{voice_dur:.3f}" data-media-start="0.0" data-track-index="80" data-timeline-label="Voz"></audio>
 {"".join(sfx_tags)}
 </div>
 <script>
@@ -443,8 +503,11 @@ window.__timelines["main"] = tl;
 """
     (hf_dir / "index.html").write_text(html_out, encoding="utf-8")
 
+    recipe.save(recipe_dir, resolved)
     return {
         "project_id": project_id,
+        "edit_preset": resolved["edit_preset"],
+        "revision": resolved["revision"],
         "brand_kit": kit.get("id"),
         "duration_s": total_dur,
         "voice_duration_s": round(voice_dur, 3),

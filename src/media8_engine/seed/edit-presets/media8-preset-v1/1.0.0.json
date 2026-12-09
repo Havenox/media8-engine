@@ -1,0 +1,170 @@
+{
+  "schema_version": 1,
+  "type": "edit-preset",
+  "id": "media8-preset-v1",
+  "version": "1.0.0",
+  "category": "talking_head",
+  "locked_params": [],
+  "engine_params": {
+    "canvas": {
+      "width": 1080,
+      "height": 1920,
+      "fps": 30
+    },
+    "camera": {
+      "allow_return": false,
+      "min_duration_s": 0.45,
+      "duration_s": 0.58,
+      "scale_from": 1,
+      "scale_peak": 1.15,
+      "ease": "power2.inOut",
+      "min_gap_s": 4.5,
+      "auto_start_s": 2,
+      "auto_extra_gap_s": 2.5,
+      "lock_split": true,
+      "min_scale": 1,
+      "reset_on_cut": true
+    },
+    "timing": {
+      "enabled": true,
+      "max_hold_s": 6,
+      "max_absence_s": 4,
+      "graphic_delay_s": 0,
+      "transitions": {
+        "live_fade": 0.22,
+        "live_enter": 0.3,
+        "live_exit": 0.2,
+        "live_end": 0.22,
+        "split_enter": 0.22,
+        "headline_enter": 0.28,
+        "foreground_enter": 0.14,
+        "hook_word": 0.24,
+        "hook_enter": 0.2,
+        "hook_exit": 0.2,
+        "hook_scrim": 0.2,
+        "pill_enter": 0.3,
+        "pill_exit": 0.22,
+        "split_exit": 0.22,
+        "quote_enter": 0.3,
+        "quote_exit": 0.26,
+        "cycle_enter": 0.2,
+        "arc_first": 0.45,
+        "arc_second": 0.45,
+        "node_enter": 0.32,
+        "cycle_exit": 0.25,
+        "punch_enter": 0.34,
+        "punch_exit": 0.25,
+        "tag_enter": 0.34,
+        "tag_exit": 0.25,
+        "cinema_enter": 0.22,
+        "cinema_foreground": 0.18,
+        "cinema_title": 0.34,
+        "cinema_exit": 0.22,
+        "title_enter": 0.28,
+        "title_exit": 0.22,
+        "end_enter": 0.25,
+        "logo_enter": 0.4,
+        "end_title": 0.34,
+        "end_subtitle": 0.32,
+        "end_button": 0.36
+      },
+      "end_card_s": 1.8
+    },
+    "broll": {
+      "enabled": true,
+      "min_s": 5,
+      "max_s": 20
+    },
+    "split": {
+      "enabled": true,
+      "min_s": 5,
+      "recommended_max_s": 12,
+      "top_px": 940,
+      "media_px": 920,
+      "feather": [
+        0.48,
+        0.58,
+        0.68
+      ],
+      "filter": "brightness(0.86) contrast(1.05) saturate(1.04)",
+      "object_position": "50% 44%"
+    },
+    "caption": {
+      "enabled": true,
+      "style": "discreta",
+      "size_px": 66,
+      "y_px": 1280,
+      "max_lines": 1,
+      "max_words": 3,
+      "max_chars": 22,
+      "min_size_px": 40,
+      "margin_px": 145,
+      "safe_width_px": 780,
+      "alternate_y_px": [
+        1400,
+        1140
+      ],
+      "stroke_px": 10,
+      "weight": 700,
+      "shadow": "0 6px 24px rgba(15,12,8,.88),0 2px 6px rgba(0,0,0,.96)",
+      "standard_shadow": "0 6px 18px rgba(0,0,0,.45)",
+      "standard_weight": 900,
+      "standard_color": "#FFFFFF"
+    },
+    "identity": {
+      "font": "PoppinsBold",
+      "fallback_font": "Montserrat",
+      "paper": "#FEF9F3",
+      "ink": "#2A241E",
+      "accent": "#E6D2A8",
+      "caption": "#F7F4EE",
+      "logo": "",
+      "watermark": "",
+      "tone": "neutro",
+      "accent_secondary": "#B8863B",
+      "warn": "#FF7E6B",
+      "scrim_rgba": "rgba(10,9,7,0.84)",
+      "quote_font": "TimesBoldItalic"
+    },
+    "grade": {
+      "enabled": true,
+      "preset": "natural",
+      "quote_filter": "grayscale(1) contrast(1.18) brightness(0.90)"
+    },
+    "mask": {
+      "enabled": true,
+      "keep": [
+        "person",
+        "microphone",
+        "microphone stand"
+      ]
+    },
+    "qa": {
+      "safe_box": [
+        140,
+        230,
+        940,
+        1530
+      ],
+      "silence_s": 0.25,
+      "black_s": 0.1,
+      "lufs": -14,
+      "tolerance_lu": 1.5,
+      "peak_dbtp": -1,
+      "normalize": true,
+      "normalize_tp": -1.5,
+      "ignore_tail_silence": true
+    },
+    "audio": {
+      "enabled": false
+    }
+  },
+  "skill_refs": [],
+  "motion_modules": [
+    "split-3layer@2.0.0",
+    "kinetic-headline@1.0.0"
+  ],
+  "editorial_notes": [
+    "Manter o narrador visível e a legenda discreta."
+  ]
+}

@@ -33,10 +33,10 @@ class WordTimingRequest(BaseModel):
 
 class WaveCutRequest(BaseModel):
     edl_manual: dict[str, Any]
-    grade: str = "natural"
+    grade: str | None = None
     limiar: float | None = None
     crf: int = Field(default=18, ge=10, le=30)
-    fps: int = Field(default=30, ge=24, le=60)
+    fps: float | None = Field(default=None, gt=0)
 
 
 class ReaAnalyzeRequest(BaseModel):
@@ -52,10 +52,10 @@ class ReaAnalyzeRequest(BaseModel):
 class SliceBrollRequest(BaseModel):
     source_rel_or_abs: str
     start: float = Field(ge=0.0)
-    duration: float = Field(ge=5.0, le=20.0)
+    duration: float = Field(gt=0)
     output_name: str
-    width: int = Field(default=1080, ge=480, le=2160)
-    fps: int = Field(default=30, ge=24, le=60)
+    width: int | None = Field(default=None, gt=0)
+    fps: float | None = Field(default=None, gt=0)
 
 
 class CutoutRequest(BaseModel):
@@ -68,7 +68,7 @@ class CutoutRequest(BaseModel):
     exclude_prompts: list[str] | None = None
     points: list[dict[str, Any]] | None = None
     profile: Literal["webm-alpha", "prores4444"] = "webm-alpha"
-    feather_px: float = 0.0
+    feather_px: float | None = Field(default=None, ge=0)
     morph_close_px: int | None = Field(default=None, ge=0, le=31)
     fill_holes_max_area: int | None = Field(default=None, ge=0, le=50000)
 
@@ -80,7 +80,7 @@ class SceneCompileRequest(BaseModel):
 
 class RenderRequest(BaseModel):
     quality: Literal["draft", "standard", "delivery", "high"] = "delivery"
-    fps: int = Field(default=30, ge=24, le=60)
+    fps: float | None = Field(default=None, gt=0)
     gpu: bool = True
     output_name: str = "final.mp4"
     soundtrack_path: str | None = None
@@ -90,7 +90,7 @@ class RenderRequest(BaseModel):
 class QaRequest(BaseModel):
     video_rel: str = "renders/final.mp4"
     fps: float = Field(default=3.0, ge=0.5, le=10.0)
-    ajustar_volume: bool = True
+    ajustar_volume: bool | None = None
 
 
 class StorageTransitionRequest(BaseModel):
@@ -122,7 +122,7 @@ class IngestUrlRequest(BaseModel):
 class BrandKitCreateRequest(BaseModel):
     id: str = Field(..., min_length=2, max_length=63)
     name: str = Field(..., min_length=2)
-    inherits: str | None = "padrao-ouro-v2"
+    inherits: str | None = None
     aspect: Literal["9:16", "16:9", "1:1"] = "9:16"
     colors: dict[str, Any] = Field(default_factory=dict)
     fonts: dict[str, Any] = Field(default_factory=dict)

@@ -11,6 +11,7 @@ class Settings(BaseSettings):
 
     port: int = 8780
     api_key: str = ""
+    admin_api_key: str = ""
 
     media8_use_nvenc: bool = True
     gpu_lock_default_ttl_sec: int = 1800

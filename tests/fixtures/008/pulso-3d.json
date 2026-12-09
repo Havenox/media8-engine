@@ -1,0 +1,118 @@
+{
+  "schema_version": 1,
+  "type": "edit-preset",
+  "id": "pulso-3d",
+  "version": "1.0.0",
+  "category": "promo_musical",
+  "locked_params": [
+    "/caption/style"
+  ],
+  "reference_revisions": [
+    "ref-demo@1.0.0#r1"
+  ],
+  "engine_params": {
+    "canvas": {
+      "width": 1920,
+      "height": 1080,
+      "fps": 30
+    },
+    "identity": {
+      "font": "Montserrat",
+      "fallback_font": "Arial",
+      "paper": "#111111",
+      "ink": "#FFFFFF",
+      "accent": "#FFAA00",
+      "caption": "#FFAA00",
+      "logo": "",
+      "watermark": "",
+      "tone": "neutro"
+    },
+    "caption": {
+      "enabled": true,
+      "style": "behind_subject",
+      "size_px": 148,
+      "y_px": 540,
+      "max_lines": 1,
+      "max_words": 3,
+      "max_chars": 18,
+      "min_size_px": 60,
+      "margin_px": 110
+    },
+    "camera": {
+      "allow_return": true,
+      "min_duration_s": 0.1,
+      "duration_s": 0.2,
+      "scale_from": 1,
+      "scale_peak": 1.08,
+      "ease": "power2.out",
+      "min_gap_s": 0.1,
+      "auto_start_s": 0,
+      "auto_extra_gap_s": 0,
+      "lock_split": false,
+      "min_scale": 1,
+      "reset_on_cut": true
+    },
+    "cuts": {
+      "style": "dynamic"
+    },
+    "timing": {
+      "enabled": true,
+      "graphic_delay_s": 0.2,
+      "max_hold_s": 3,
+      "max_absence_s": 10
+    },
+    "mask": {
+      "enabled": true,
+      "keep": [
+        "person",
+        "instrument"
+      ]
+    },
+    "qa": {
+      "safe_box": [
+        96,
+        54,
+        1824,
+        1026
+      ],
+      "silence_s": 1,
+      "black_s": 0.3,
+      "lufs": -14,
+      "tolerance_lu": 1.5,
+      "peak_dbtp": -1,
+      "normalize": true,
+      "normalize_tp": -1.5,
+      "ignore_tail_silence": false
+    },
+    "effects": [
+      "light"
+    ],
+    "split": {
+      "enabled": false
+    },
+    "broll": {
+      "enabled": false
+    },
+    "grade": {
+      "enabled": false
+    },
+    "audio": {
+      "enabled": false
+    }
+  },
+  "skill_refs": [
+    {
+      "ref": "text-behind-subject@1.0.0",
+      "inputs": {
+        "depth_px": 12
+      }
+    }
+  ],
+  "motion_modules": [
+    "text-behind-subject@1.0.0",
+    "beat-zoom-pulse@1.0.0"
+  ],
+  "editorial_notes": [
+    "Revisar o contorno de mãos e instrumentos nas oclusões."
+  ]
+}

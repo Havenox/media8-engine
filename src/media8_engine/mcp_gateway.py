@@ -11,6 +11,7 @@ from mcp.server.mcpserver import MCPServer
 
 from media8_engine import asset_curator, brand_kits, camera_captions, clients, qa_gate, scene_builder, storage_manager, transfer, url_ingest, wave_cutter
 from media8_engine.config import Settings
+from . import edit_presets
 from media8_engine.gpu_lock import GpuLockManager, inspect_gpu, inspect_runtime_caps
 from media8_engine.job_queue import EngineJobQueue
 from media8_engine.schemas import IngestUrlRequest
@@ -18,6 +19,30 @@ from media8_engine.schemas import IngestUrlRequest
 
 def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: EngineJobQueue | None = None) -> MCPServer:
     mcp = MCPServer("media8-engine")
+
+    @mcp.tool()
+    def m8_edit_presets_list() -> str:
+        """Lista os edit-presets e identifica a seleção padrão da biblioteca."""
+        root = settings.library_dir
+        return json.dumps({"edit_presets": edit_presets.catalog(root),
+                           "default_edit_preset_id": edit_presets.initialize(root)["default_edit_preset_id"]})
+
+    @mcp.tool()
+    def m8_edit_preset_read(preset_id: str) -> str:
+        """Lê um edit-preset por ID ou ID@versão."""
+        edit_presets.initialize(settings.library_dir)
+        return json.dumps(edit_presets.get(settings.library_dir, preset_id))
+
+    @mcp.tool()
+    def m8_edit_preset_save(document: dict[str, Any], parent: str | None = None) -> str:
+        """Publica o registro completo ou deriva uma nova publicação a partir de parent."""
+        root = settings.library_dir
+        edit_presets.initialize(root)
+        if parent is not None:
+            return json.dumps(edit_presets.derive(root, parent, document))
+        if document.get("type") != "edit-preset":
+            raise ValueError("/type: esperado edit-preset")
+        return json.dumps(edit_presets.publish(root, document))
 
     @mcp.tool()
     async def m8_health_and_gpu_status() -> str:
@@ -88,7 +113,7 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
     async def m8_wave_cut_and_grade(
         project_id: str,
         edl_manual: dict[str, Any],
-        grade: str = "natural",
+        grade: str | None = None,
         limiar: float | None = None,
     ) -> str:
         """Executa corte na onda (<0,25s), render NVENC (-g 12), color grading e detecção facial YuNet."""
@@ -126,7 +151,7 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         duration: float,
         output_name: str,
     ) -> str:
-        """Extrai B-roll contínuo (5-12s ideal) em h264_nvenc para derived/brolls/ e hf/assets/stock/."""
+        """Extrai B-roll contínuo em h264_nvenc para derived/brolls/ e hf/assets/stock/."""
         proj = settings.projects_dir / project_id
         src = (proj / source_rel).resolve() if not Path(source_rel).is_absolute() else Path(source_rel).resolve()
         res = asset_curator.slice_continuous_broll(
@@ -148,10 +173,12 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         source_rel: str = "derived/cut.mp4",
         mode: str = "prompt",
         prompts: list[str] | None = None,
+        exclude_prompts: list[str] | None = None,
+        feather_px: float | None = None,
         morph_close_px: int | None = None,
         fill_holes_max_area: int | None = None,
     ) -> str:
-        """Fatia janela exata do vídeo e envia ao background-remover (:8765) preservando microfone/suporte sobrepostos."""
+        """Fatia janela exata do vídeo e envia ao background-remover (:8765) com a seleção de máscara da receita."""
         proj = settings.projects_dir / project_id
         src = (proj / source_rel).resolve()
         safe_name = asset_curator.normalize_asset_output_name(
@@ -173,7 +200,10 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
                 clip_path=clip_tmp,
                 out_path=out_webm,
                 mode=mode,
+                project_id=project_id,
                 prompts=prompts,
+                exclude_prompts=exclude_prompts,
+                feather_px=feather_px,
                 morph_close_px=morph_close_px,
                 fill_holes_max_area=fill_holes_max_area,
             )
@@ -191,7 +221,7 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         spec: dict[str, Any],
         force_unlocked_only: bool = True,
     ) -> str:
-        """Compila cenas HTML/GSAP em 3 camadas (Padrão Ouro v2 + brand-kit + overrides) preservando cenas locked."""
+        """Compila cenas HTML/GSAP em 3 camadas (edit-preset + Brand-Kit + overrides) preservando cenas locked."""
         res = scene_builder.compile_project_scenes(settings, project_id, spec, force_unlocked_only=force_unlocked_only)
         return json.dumps(res, ensure_ascii=False, indent=2)
 
@@ -227,7 +257,7 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
             qa_res = None
             if run_qa:
                 async with gpu_lock.hold(owner="mcp", service="media8-qa", operation=f"portao:{project_id}"):
-                    qa_res = qa_gate.run_portao_qa(settings, project_id, video_path=final_out, ajustar_volume=True)
+                    qa_res = qa_gate.run_portao_qa(settings, project_id, video_path=final_out)
             return {"render": render_res, "final_mp4": str(final_out), "qa": qa_res}
 
         if async_job and job_queue is not None:
@@ -315,8 +345,11 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
     @mcp.tool()
     def m8_brand_kit_save(
         kit_id: str,
-        name: str,
-        inherits: str = "padrao-ouro-v2",
+        name: str = "",
+        version: str = "1.0.0",
+        identity_tokens: dict[str, Any] | None = None,
+        editorial_defaults: dict[str, Any] | None = None,
+        inherits: str | None = None,
         colors: dict[str, Any] | None = None,
         fonts: dict[str, Any] | None = None,
         rules: dict[str, Any] | None = None,
@@ -329,6 +362,11 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         overwrite: bool = False,
     ) -> str:
         """Cria e persiste um novo Brand Kit reutilizável em library/brand-kits/ com versionamento."""
+        if identity_tokens is not None or editorial_defaults is not None:
+            return json.dumps(edit_presets.publish(settings.library_dir, {
+                "schema_version": 1, "id": kit_id, "version": version, "type": "Brand-Kit",
+                "identity_tokens": identity_tokens or {}, "editorial_defaults": editorial_defaults or {},
+            }))
         res = brand_kits.create_brand_kit(
             settings,
             {
@@ -353,6 +391,8 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
     def m8_brand_kit_evolve(
         kit_id: str,
         reason: str,
+        identity_tokens: dict[str, Any] | None = None,
+        editorial_defaults: dict[str, Any] | None = None,
         colors: dict[str, Any] | None = None,
         fonts: dict[str, Any] | None = None,
         rules: dict[str, Any] | None = None,
@@ -361,6 +401,10 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         source_project: str | None = None,
     ) -> str:
         """Evolui incrementalmente um Brand Kit existente com preferências aprendidas, incrementando versão e changelog."""
+        if identity_tokens is not None or editorial_defaults is not None:
+            return json.dumps(edit_presets.evolve_kit(settings.library_dir, kit_id, {
+                "identity_tokens": identity_tokens or {}, "editorial_defaults": editorial_defaults or {},
+            }))
         res = brand_kits.evolve_brand_kit(
             settings,
             kit_id,

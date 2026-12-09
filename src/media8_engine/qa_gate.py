@@ -67,12 +67,20 @@ def run_portao_qa(
     *,
     video_path: Path,
     fps: float = 3.0,
-    ajustar_volume: bool = True,
+    ajustar_volume: bool | None = None,
 ) -> dict[str, Any]:
     if not video_path.is_file():
         raise FileNotFoundError(f"Vídeo não encontrado para QA: {video_path}")
 
     args = [str(video_path), "--fps", str(fps), "--json"]
+    from .recipe import resolve_project
+    from .edit_presets import resolve
+    resolved = resolve_project(settings, project_id) if project_id else resolve(settings.library_dir, "standalone")
+    effective = resolved["effective"]
+    qa = dict(effective["qa"])
+    if ajustar_volume is not None:
+        qa["normalize"] = ajustar_volume
+    args += ["--policy", json.dumps({"qa": qa, "canvas": effective["canvas"]})]
     if project_id:
         proj_hf = settings.projects_dir / project_id / "hf"
         if proj_hf.is_dir():
@@ -80,7 +88,7 @@ def run_portao_qa(
             folha = settings.projects_dir / project_id / "renders" / "portao.png"
             folha.parent.mkdir(parents=True, exist_ok=True)
             args += ["--folha", str(folha)]
-    if ajustar_volume:
+    if qa["normalize"]:
         args.append("--ajustar-volume")
 
     proc = _run_helper(settings, "portao.py", args)
@@ -88,6 +96,7 @@ def run_portao_qa(
         raise RuntimeError(f"portao.py retornou erro técnico: {(proc.stderr or proc.stdout)[-1500:]}")
 
     data = json.loads(proc.stdout.strip().splitlines()[-1])
+    data.update(policy=qa, revision=resolved["revision"])
     if project_id and data.get("folha") and Path(data["folha"]).is_file():
         proj_renders = settings.projects_dir / project_id / "renders" / "portao.png"
         if Path(data["folha"]).resolve() != proj_renders.resolve():

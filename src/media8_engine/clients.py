@@ -163,12 +163,18 @@ async def cutout_via_bgremover(
     exclude_prompts: list[str] | None = None,
     points: list[dict[str, Any]] | None = None,
     profile: str = "webm-alpha",
-    feather_px: float = 0.0,
+    project_id: str | None = None,
+    feather_px: float | None = None,
     morph_close_px: int | None = None,
     fill_holes_max_area: int | None = None,
 ) -> dict[str, Any]:
-    # Regra Padrão Ouro v2: nunca remover microfone/suporte sobrepostos ao corpo
-    resolved_prompts = prompts if prompts is not None else ["person", "microphone", "microphone stand"]
+    from .recipe import resolve_project
+    mask = resolve_project(settings, project_id)["effective"].get("mask", {}) if project_id else {}
+    resolved_prompts = prompts if prompts is not None else mask.get("keep", [])
+    if exclude_prompts is None:
+        exclude_prompts = mask.get("exclude", [])
+    if feather_px is None:
+        feather_px = mask.get("feather_px", 0)
     clip_cfg: dict[str, Any] = {
         "mode": mode,
         "prompts": resolved_prompts if mode == "prompt" else [],
@@ -266,7 +272,7 @@ async def render_project_via_hf(
     project_hf_dir: Path,
     output_mp4: Path,
     quality: str = "delivery",
-    fps: int = 30,
+    fps: float | None = None,
     gpu: bool = True,
 ) -> dict[str, Any]:
     """Dispara render direto no hf-renderer (:9847) sob GPU Lock e salva em output_mp4 via streaming."""
@@ -275,6 +281,9 @@ async def render_project_via_hf(
     except ValueError:
         project_dir_arg = str(project_hf_dir)
 
+    if fps is None:
+        from .recipe import resolve_project
+        fps = resolve_project(settings, project_hf_dir.parent.name)["effective"]["canvas"]["fps"]
     payload = {
         "projectDir": project_dir_arg,
         "format": "mp4",

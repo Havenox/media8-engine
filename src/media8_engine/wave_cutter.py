@@ -43,7 +43,7 @@ def run_noise_check(settings: Settings, project_id: str, target_rel: str | None 
     return json.loads(proc.stdout)
 
 
-def _check_breaths(settings: Settings, cut_out: Path) -> list[dict[str, float]]:
+def _check_breaths(settings: Settings, cut_out: Path, silence_s: float) -> list[dict[str, float]]:
     if str(settings.vendor_helpers_dir) not in sys.path:
         sys.path.insert(0, str(settings.vendor_helpers_dir))
     import corte_por_onda as onda  # type: ignore
@@ -51,7 +51,7 @@ def _check_breaths(settings: Settings, cut_out: Path) -> list[dict[str, float]]:
 
     db = onda.envelope(cut_out, None)
     th = onda.threshold(db)
-    spans = respiros.find(db, th, respiros.MIN_S)
+    spans = respiros.find(db, th, silence_s)
     return [{"start": round(a, 3), "end": round(b, 3), "duration": round(b - a, 3)} for a, b in spans]
 
 
@@ -60,15 +60,21 @@ def run_wave_cut(
     project_id: str,
     edl_manual: dict[str, Any],
     *,
-    grade: str = "natural",
+    grade: str | None = None,
     limiar: float | None = None,
     crf: int = 18,
-    fps: int = 30,
+    fps: float | None = None,
 ) -> dict[str, Any]:
     """Executa corte_por_onda -> render_cut (h264_nvenc -g 12) -> face_layout -> respiros."""
     proj = init_project_skeleton(settings, project_id)
     edit_dir = proj / "derived" / "edit"
 
+    from .recipe import resolve_project
+    effective = resolve_project(settings, project_id)["effective"]
+    if grade is None:
+        grade = effective.get("grade", {}).get("preset", "none")
+    if fps is None:
+        fps = effective["canvas"]["fps"]
     edl_manual_payload = dict(edl_manual)
     resolved_sources: dict[str, str] = {}
     for k, raw_p in (edl_manual_payload.get("sources") or {}).items():
@@ -136,7 +142,7 @@ def run_wave_cut(
         if fl_file.is_file():
             shutil.copy2(fl_file, proj / "recipe" / "face_layout.json")
 
-    breaths = _check_breaths(settings, cut_out)
+    breaths = _check_breaths(settings, cut_out, effective["qa"]["silence_s"])
 
     return {
         "project_id": project_id,

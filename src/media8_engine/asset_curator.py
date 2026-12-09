@@ -289,12 +289,18 @@ def slice_continuous_broll(
     start: float,
     duration: float,
     output_name: str,
-    width: int = 1080,
-    fps: int = 30,
+    width: int | None = None,
+    fps: float | None = None,
 ) -> dict[str, Any]:
-    """Fatia B-roll contínuo (regra Padrão Ouro v2: 5-12s natural sem pausas/loops curtos) via NVENC."""
-    if duration < 5.0 or duration > 20.0:
-        raise ValueError("Regra Padrão Ouro v2: B-roll contínuo de split deve ter entre 5.0s e 20.0s (ideal 8-12s).")
+    from .recipe import resolve_project
+    effective = resolve_project(settings, project_id)["effective"]
+    limits = effective.get("broll", {})
+    if duration <= 0 or (limits.get("enabled") and not limits["min_s"] <= duration <= limits["max_s"]):
+        raise ValueError("Duração de B-roll fora do intervalo da receita.")
+    if width is None:
+        width = effective["canvas"]["width"]
+    if fps is None:
+        fps = effective["canvas"]["fps"]
     proj = settings.projects_dir / project_id
     out_dir = proj / "derived" / "brolls"
     hf_stock = proj / "hf" / "assets" / "stock"

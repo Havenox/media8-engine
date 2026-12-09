@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "type": "Brand-Kit",
+  "id": "cliente-z",
+  "version": "2.0.0",
+  "identity_tokens": {
+    "font": "PoppinsBold",
+    "accent": "#99CFFF",
+    "logo": "brand/logo.svg",
+    "watermark": "brand/mark.svg",
+    "tone": "direto"
+  },
+  "editorial_defaults": {
+    "talking_head": {
+      "caption": {
+        "style": "discreta",
+        "size_px": 66,
+        "y_px": 1280
+      },
+      "camera": {
+        "allow_return": false
+      },
+      "cuts": {
+        "style": "steady"
+      }
+    },
+    "promo_musical": {
+      "caption": {
+        "style": "discreta",
+        "max_lines": 2,
+        "size_px": 90
+      }
+    },
+    "podcast": {
+      "camera": {
+        "allow_return": false
+      }
+    },
+    "institucional": {
+      "cuts": {
+        "style": "steady"
+      }
+    }
+  }
+}

@@ -19,6 +19,7 @@ from media8_engine import (
     __version__,
     asset_curator,
     brand_kits,
+    edit_presets,
     camera_captions,
     clients,
     qa_gate,
@@ -150,6 +151,49 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             token = authorization[7:].strip()
         if not token or not secrets.compare_digest(token, cfg.api_key):
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="API key inválida")
+
+    def require_admin(x_admin_key: str = Header(default="", alias="X-Admin-Key")):
+        if not cfg.admin_api_key or not secrets.compare_digest(cfg.admin_api_key, x_admin_key):
+            raise HTTPException(403, "Credencial administrativa obrigatória")
+
+    def editorial(action, *args):
+        try:
+            return action(cfg.library_dir, *args)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.get("/v1/library/edit-presets", dependencies=[Depends(require_api_key)])
+    def list_presets():
+        state = editorial(edit_presets.initialize)
+        return {"edit_presets": editorial(edit_presets.catalog), "default_edit_preset_id": state["default_edit_preset_id"]}
+
+    @app.post("/v1/library/edit-presets", dependencies=[Depends(require_api_key)])
+    def save_preset(doc: dict):
+        if doc.get("type") != "edit-preset":
+            raise HTTPException(422, "/type: esperado edit-preset")
+        editorial(edit_presets.initialize)
+        return editorial(edit_presets.publish, doc)
+
+    @app.get("/v1/library/edit-presets/{preset_id}", dependencies=[Depends(require_api_key)])
+    @app.get("/v1/library/edit-presets/{preset_id}/{version}", dependencies=[Depends(require_api_key)])
+    def get_preset(preset_id: str, version: str | None = None):
+        editorial(edit_presets.initialize)
+        return editorial(edit_presets.get, preset_id if version is None else f"{preset_id}@{version}")
+
+    @app.post("/v1/library/edit-presets/{parent}/derive", dependencies=[Depends(require_api_key)])
+    def derive_preset(parent: str, patch: dict):
+        editorial(edit_presets.initialize)
+        return editorial(edit_presets.derive, parent, patch)
+
+    @app.get("/v1/admin/default-edit-preset", dependencies=[Depends(require_api_key), Depends(require_admin)])
+    def read_default():
+        return editorial(edit_presets.initialize)
+
+    @app.put("/v1/admin/default-edit-preset", dependencies=[Depends(require_api_key), Depends(require_admin)])
+    def change_default(body: dict):
+        if set(body) != {"default_edit_preset_id", "reason"} or not isinstance(body["reason"], str):
+            raise HTTPException(422, "Esperados default_edit_preset_id e reason")
+        return editorial(edit_presets.set_default, body["default_edit_preset_id"], body["reason"])
 
     @app.get("/health")
     async def health():
@@ -560,6 +604,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     clip_path=clip_tmp,
                     out_path=out_file,
                     mode=req.mode,
+                    project_id=project_id,
                     prompts=req.prompts,
                     exclude_prompts=req.exclude_prompts,
                     points=req.points,
@@ -618,9 +663,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"brand_kits": brand_kits.list_brand_kits(cfg)}
 
     @app.post("/v1/library/brand-kits", dependencies=[Depends(require_api_key)])
-    def create_brand_kit(req: BrandKitCreateRequest):
+    def create_brand_kit(req: dict):
+        if "type" in req or "identity_tokens" in req or "editorial_defaults" in req:
+            if req.get("type") != "Brand-Kit":
+                raise HTTPException(422, "/type: esperado Brand-Kit")
+            return editorial(edit_presets.publish, req)
         try:
-            return brand_kits.create_brand_kit(cfg, req.model_dump())
+            return brand_kits.create_brand_kit(cfg, BrandKitCreateRequest.model_validate(req).model_dump())
         except FileExistsError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except FileNotFoundError as exc:
@@ -630,6 +679,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/v1/library/brand-kits/{kit_id}", dependencies=[Depends(require_api_key)])
     def get_brand_kit(kit_id: str):
+        if "@" in kit_id or (cfg.library_dir / "brand-kits" / kit_id).is_dir():
+            return editorial(edit_presets.get, kit_id, "Brand-Kit")
         try:
             return brand_kits.get_brand_kit_detail(cfg, kit_id)
         except FileNotFoundError as exc:
@@ -638,9 +689,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.patch("/v1/library/brand-kits/{kit_id}", dependencies=[Depends(require_api_key)])
-    def evolve_brand_kit(kit_id: str, req: BrandKitEvolveRequest):
+    def evolve_brand_kit(kit_id: str, req: dict):
+        if "@" in kit_id or (cfg.library_dir / "brand-kits" / kit_id).is_dir():
+            return editorial(edit_presets.evolve_kit, kit_id, req)
         try:
-            return brand_kits.evolve_brand_kit(cfg, kit_id, req.model_dump())
+            return brand_kits.evolve_brand_kit(cfg, kit_id, BrandKitEvolveRequest.model_validate(req).model_dump())
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         except FileNotFoundError as exc:
@@ -706,7 +759,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             qa_res = None
             if req.run_qa:
                 async with gpu_lock.hold(owner="http", service="media8-qa", operation=f"portao:{project_id}"):
-                    qa_res = await asyncio.to_thread(qa_gate.run_portao_qa, cfg, project_id, video_path=final_out, ajustar_volume=True)
+                    qa_res = await asyncio.to_thread(qa_gate.run_portao_qa, cfg, project_id, video_path=final_out)
             return {"render": render_res, "final_mp4": str(final_out), "qa": qa_res}
 
         return await _run_or_enqueue(async_job, batch_id, project_id, "render", _work)

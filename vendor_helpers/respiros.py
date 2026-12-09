@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import corte_por_onda as onda  # noqa: E402
 from common import fmt_time  # noqa: E402
 
-MIN_S = 0.25
+
 
 
 def find(db, th: float, min_s: float) -> list[tuple[float, float]]:
@@ -46,7 +46,7 @@ def find(db, th: float, min_s: float) -> list[tuple[float, float]]:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Silêncios que sobraram num vídeo pronto (regra: nenhum de 0,25 s ou mais).")
     ap.add_argument("video", type=Path)
-    ap.add_argument("--min", type=float, default=MIN_S, help="duração mínima do silêncio em segundos (0,25)")
+    ap.add_argument("--min", type=float, required=True, help="duração mínima do silêncio em segundos")
     ap.add_argument("--limiar", type=float, help="dB abaixo do qual é silêncio (padrão: medido)")
     ap.add_argument("--fim-parado", action="store_true",
                     help="vídeo final com fim parado de propósito (segura_fim): o silêncio do fim não conta")

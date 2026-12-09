@@ -187,9 +187,9 @@ def place_camera(
     height: int = 1920,
 ) -> dict[str, float]:
     """Calcula transform GSAP (x, y, scale) centralizando o rosto sem expor bordas."""
-    z = max(1.0, float(zoom))
+    z = float(zoom)
     if z <= 1.0001:
-        return {"x": 0.0, "y": 0.0, "scale": 1.0}
+        return {"x": 0.0, "y": 0.0, "scale": z}
     f = face_at(face_segments, t)
     cx = ((float(f["x0"]) + float(f["x1"])) / 2.0) * width
     cy = ((float(f["y0"]) + float(f["y1"])) / 2.0) * height
@@ -257,11 +257,11 @@ def group_captions(
     if not words:
         return []
 
-    max_chars = int(cfg.get("max_chars") or rules.get("caption_max_chars", 22))
-    max_words = max(1, int(cfg.get("max_words") or rules.get("caption_max_words", 3)))
-    style = str(cfg.get("style") or rules.get("caption_style", "discreta")).lower()
-    default_y = int(cfg.get("y") or rules.get("caption_y_default", 1280))
-    base_font_px = int(cfg.get("font_px") or rules.get("caption_font_px", 66))
+    max_chars = int(cfg.get("max_chars", rules["caption_max_chars"]))
+    max_words = max(1, int(cfg.get("max_words", rules["caption_max_words"])))
+    style = str(cfg.get("style", rules["caption_style"])).lower()
+    default_y = int(cfg.get("y", rules["caption_y_default"]))
+    base_font_px = int(cfg.get("font_px", rules["caption_font_px"]))
 
     extra_hide = [
         (float(x[0]), float(x[1]))
@@ -332,9 +332,9 @@ def group_captions(
             changed = True
             break
 
-    safe_y_max = int(round(1530 * (height / 1920.0)))
-    safe_y_min = int(round(240 * (height / 1920.0)))
-    safe_width = int(round(780 * (width / 1080.0)))
+    left, safe_y_min, right, safe_y_max = rules["qa"]["safe_box"]
+    caption = rules["caption"]
+    safe_width = min(right - left, caption.get("safe_width_px", width - 2 * caption["margin_px"]))
 
     cues: list[dict[str, Any]] = []
     last_y: int | None = None
@@ -347,12 +347,12 @@ def group_captions(
         fs = base_font_px
         est_w = len(txt) * fs * _FONT_CHAR_WIDTH_FACTOR
         if est_w > safe_width > 0:
-            fs = max(40, int(fs * (safe_width / est_w)))
+            fs = max(caption["min_size_px"], int(fs * (safe_width / est_w)))
         h_cap = round(fs * 1.25)
 
         face = face_box_px(list(face_segments), a, width=width, height=height) if face_segments else None
         y_choices = ([last_y] if last_y is not None and abs(last_y - default_y) < 40 else []) + [
-            default_y, 1400, 1140, safe_y_max - h_cap - 8
+            default_y, *caption.get("alternate_y_px", []), safe_y_max - h_cap - 8
         ]
         chosen_y = default_y
         for cand_y in y_choices:
@@ -409,29 +409,31 @@ def build_camera_events(
 ) -> list[str]:
     """Gera comandos GSAP da `.camera` (resets em cortes/splits + zoom-ins sobre face_layout)."""
     lines: list[str] = []
-    lock_wins = split_lock_windows(spec)
+    camera = rules["camera"]
+    lock_wins = split_lock_windows(spec) if camera["lock_split"] else []
+    cut_points = cut_points if camera["reset_on_cut"] else []
     resets = sorted({round(t, 3) for t in [*cut_points, *(w[0] for w in lock_wins)] if 0.02 < t < duration})
     for t_reset in resets:
-        lines.append(f'tl.set(".camera",{{"x":0.0,"y":0.0,"scale":1.0}},{t_reset:g});')
+        lines.append(f'tl.set(".camera",{{"x":0.0,"y":0.0,"scale":{camera["scale_from"]:.1f}}},{t_reset:g});')
 
     zooms = list(spec.get("zooms") or [])
     if not zooms and spec.get("auto_camera"):
-        gap = max(4.5, float(rules.get("zoom_min_gap_s", 4.5)))
-        t_cur = 2.0
-        while t_cur < duration - 2.0:
+        gap = max(camera["duration_s"], rules["zoom_min_gap_s"] + camera["auto_extra_gap_s"])
+        t_cur = camera["auto_start_s"]
+        while t_cur < duration - camera["duration_s"]:
             if not any(a - 0.3 <= t_cur <= b + 0.3 for a, b, _ in lock_wins):
-                zooms.append({"t": round(t_cur, 3), "scale": float(rules.get("zoom_scale", 1.15))})
-                t_cur += gap + 2.5
+                zooms.append({"t": round(t_cur, 3), "scale": float(rules["zoom_scale"])})
+                t_cur += gap
             else:
                 t_cur += 1.0
 
     for z in zooms:
         t = float(z.get("t", z.get("em", 0.0)))
-        dur_z = float(z.get("duration", z.get("duracao", rules.get("zoom_in_duration_s", 0.58))))
-        scale = float(z.get("scale", z.get("escala", rules.get("zoom_scale", 1.15))))
-        ease = str(z.get("ease", rules.get("zoom_in_ease", "power2.inOut")))
+        dur_z = float(z.get("duration", z.get("duracao", rules["zoom_in_duration_s"])))
+        scale = float(z.get("scale", z.get("escala", rules["zoom_scale"])))
+        ease = str(z.get("ease", rules["zoom_in_ease"]))
         tf = place_camera(face_segments, t + dur_z, scale, width=width, height=height)
-        from_tf = {"x": 0.0, "y": 0.0, "scale": 1.0}
+        from_tf = {"x": 0.0, "y": 0.0, "scale": camera["scale_from"]}
         to_tf = {
             "x": float(z["x"]) if z.get("x") is not None else tf["x"],
             "y": float(z["y"]) if z.get("y") is not None else tf["y"],
@@ -440,6 +442,8 @@ def build_camera_events(
             "ease": ease,
             "immediateRender": False,
         }
+        if z.get("volta"):
+            to_tf.update(yoyo=True, repeat=1, duration=dur_z / 2)
         lines.append(
             f'tl.fromTo(".camera",{json.dumps(from_tf, separators=(",", ":"))},{json.dumps(to_tf, separators=(",", ":"))},{round(t, 3):g});'
         )
@@ -479,7 +483,7 @@ def build_sfx_plan(
         end_card = spec.get("end_card") or {}
         if end_card.get("enabled"):
             hold_s = float(spec.get("hold_end_s", 0.0) or 0.0)
-            card_s = float(end_card.get("seconds", 1.8))
+            card_s = float(end_card["seconds"])
             t_card = max(0.2, duration - card_s)
             events.append({"t": round(t_card, 3), "tipo": "whoosh", "nota": "end_card"})
             if t_card + 0.35 < duration:
@@ -495,13 +499,15 @@ def build_sfx_plan(
 
     # Garantir que bibliotecas de SFX apontem para vendor_helpers ou M8StudioData
     sfx_root = settings.vendor_helpers_dir / "assets" / "sfx"
+    if not sfx_root.exists() and not settings.vendor_helpers_dir.exists():
+        sfx_root = Path(plano_sfx.__file__).parent / "assets" / "sfx"
     if not sfx_root.exists():
         sfx_root = settings.library_dir / "sfx-trilhas"
     plano_sfx.WOVEN = sfx_root / "woven"
     plano_sfx.KIT = sfx_root
 
     modo = str(spec.get("sfx_mode") or "motion")
-    espaco = float(spec.get("sfx_min_gap_s") or 0.65)
+    espaco = float(spec.get("sfx_min_gap_s", 0.65))
     max_sons = spec.get("sfx_max_count")
     try:
         plano = plano_sfx.montar(events, duration, modo, int(max_sons) if max_sons is not None else None, espaco, True, 0.0)

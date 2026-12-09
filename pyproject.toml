@@ -24,3 +24,6 @@ dev = ["pytest>=8.0"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+media8_engine = ["seed/edit-presets/*/*.json"]

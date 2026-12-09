@@ -1,0 +1,306 @@
+{
+  "schema_version": 1,
+  "project_id": "demo-02",
+  "revision": 3,
+  "category": "promo_musical",
+  "selection": "explicit",
+  "edit_preset": "pulso-3d@1.0.0",
+  "brand_kit": "cliente-z@2.0.0",
+  "evidence": [
+    "ref-demo@1.0.0#r1"
+  ],
+  "skills_used": [
+    {
+      "ref": "text-behind-subject@1.0.0",
+      "inputs": {
+        "depth_px": 12
+      }
+    }
+  ],
+  "motion_modules": [
+    "text-behind-subject@1.0.0",
+    "beat-zoom-pulse@1.0.0"
+  ],
+  "render_profile": "webgl-light",
+  "inputs_manifest": "inputs-r3.json",
+  "events": "events-r3.json",
+  "overrides": {
+    "timing": {
+      "graphic_delay_s": 0
+    },
+    "qa": {
+      "normalize": false
+    },
+    "effects": []
+  },
+  "override_reason": "Pedido do editor para entrada imediata, sem normalização ou efeitos adicionais.",
+  "effective": {
+    "canvas": {
+      "width": 1920,
+      "height": 1080,
+      "fps": 30
+    },
+    "identity": {
+      "font": "PoppinsBold",
+      "fallback_font": "Arial",
+      "paper": "#111111",
+      "ink": "#FFFFFF",
+      "accent": "#99CFFF",
+      "caption": "#FFAA00",
+      "logo": "brand/logo.svg",
+      "watermark": "brand/mark.svg",
+      "tone": "direto"
+    },
+    "caption": {
+      "enabled": true,
+      "style": "behind_subject",
+      "size_px": 90,
+      "y_px": 540,
+      "max_lines": 2,
+      "max_words": 3,
+      "max_chars": 18,
+      "min_size_px": 60,
+      "margin_px": 110
+    },
+    "camera": {
+      "allow_return": true,
+      "min_duration_s": 0.1,
+      "duration_s": 0.2,
+      "scale_from": 1,
+      "scale_peak": 1.08,
+      "ease": "power2.out",
+      "min_gap_s": 0.1,
+      "auto_start_s": 0,
+      "auto_extra_gap_s": 0,
+      "lock_split": false,
+      "min_scale": 1,
+      "reset_on_cut": true
+    },
+    "cuts": {
+      "style": "dynamic"
+    },
+    "timing": {
+      "enabled": true,
+      "graphic_delay_s": 0,
+      "max_hold_s": 3,
+      "max_absence_s": 10
+    },
+    "mask": {
+      "enabled": true,
+      "keep": [
+        "person",
+        "instrument"
+      ]
+    },
+    "qa": {
+      "safe_box": [
+        96,
+        54,
+        1824,
+        1026
+      ],
+      "silence_s": 1,
+      "black_s": 0.3,
+      "lufs": -14,
+      "tolerance_lu": 1.5,
+      "peak_dbtp": -1,
+      "normalize": false,
+      "normalize_tp": -1.5,
+      "ignore_tail_silence": false
+    },
+    "effects": [],
+    "split": {
+      "enabled": false
+    },
+    "broll": {
+      "enabled": false
+    },
+    "grade": {
+      "enabled": false
+    },
+    "audio": {
+      "enabled": false
+    }
+  },
+  "field_provenance": {
+    "/canvas/width": "pulso-3d@1.0.0#/engine_params/canvas/width",
+    "/canvas/height": "pulso-3d@1.0.0#/engine_params/canvas/height",
+    "/canvas/fps": "pulso-3d@1.0.0#/engine_params/canvas/fps",
+    "/identity/font": "cliente-z@2.0.0#/identity_tokens/font",
+    "/identity/fallback_font": "pulso-3d@1.0.0#/engine_params/identity/fallback_font",
+    "/identity/paper": "pulso-3d@1.0.0#/engine_params/identity/paper",
+    "/identity/ink": "pulso-3d@1.0.0#/engine_params/identity/ink",
+    "/identity/accent": "cliente-z@2.0.0#/identity_tokens/accent",
+    "/identity/caption": "pulso-3d@1.0.0#/engine_params/identity/caption",
+    "/identity/logo": "cliente-z@2.0.0#/identity_tokens/logo",
+    "/identity/watermark": "cliente-z@2.0.0#/identity_tokens/watermark",
+    "/identity/tone": "cliente-z@2.0.0#/identity_tokens/tone",
+    "/caption/enabled": "pulso-3d@1.0.0#/engine_params/caption/enabled",
+    "/caption/style": "pulso-3d@1.0.0#/engine_params/caption/style",
+    "/caption/size_px": "cliente-z@2.0.0#/editorial_defaults/promo_musical/caption/size_px",
+    "/caption/y_px": "pulso-3d@1.0.0#/engine_params/caption/y_px",
+    "/caption/max_lines": "cliente-z@2.0.0#/editorial_defaults/promo_musical/caption/max_lines",
+    "/caption/max_words": "pulso-3d@1.0.0#/engine_params/caption/max_words",
+    "/caption/max_chars": "pulso-3d@1.0.0#/engine_params/caption/max_chars",
+    "/caption/min_size_px": "pulso-3d@1.0.0#/engine_params/caption/min_size_px",
+    "/caption/margin_px": "pulso-3d@1.0.0#/engine_params/caption/margin_px",
+    "/camera/allow_return": "pulso-3d@1.0.0#/engine_params/camera/allow_return",
+    "/camera/min_duration_s": "pulso-3d@1.0.0#/engine_params/camera/min_duration_s",
+    "/camera/duration_s": "pulso-3d@1.0.0#/engine_params/camera/duration_s",
+    "/camera/scale_from": "pulso-3d@1.0.0#/engine_params/camera/scale_from",
+    "/camera/scale_peak": "pulso-3d@1.0.0#/engine_params/camera/scale_peak",
+    "/camera/ease": "pulso-3d@1.0.0#/engine_params/camera/ease",
+    "/camera/min_gap_s": "pulso-3d@1.0.0#/engine_params/camera/min_gap_s",
+    "/camera/auto_start_s": "pulso-3d@1.0.0#/engine_params/camera/auto_start_s",
+    "/camera/auto_extra_gap_s": "pulso-3d@1.0.0#/engine_params/camera/auto_extra_gap_s",
+    "/camera/lock_split": "pulso-3d@1.0.0#/engine_params/camera/lock_split",
+    "/camera/min_scale": "pulso-3d@1.0.0#/engine_params/camera/min_scale",
+    "/camera/reset_on_cut": "pulso-3d@1.0.0#/engine_params/camera/reset_on_cut",
+    "/cuts/style": "pulso-3d@1.0.0#/engine_params/cuts/style",
+    "/timing/enabled": "pulso-3d@1.0.0#/engine_params/timing/enabled",
+    "/timing/graphic_delay_s": "overrides.json@3#/timing/graphic_delay_s",
+    "/timing/max_hold_s": "pulso-3d@1.0.0#/engine_params/timing/max_hold_s",
+    "/timing/max_absence_s": "pulso-3d@1.0.0#/engine_params/timing/max_absence_s",
+    "/mask/enabled": "pulso-3d@1.0.0#/engine_params/mask/enabled",
+    "/mask/keep": "pulso-3d@1.0.0#/engine_params/mask/keep",
+    "/qa/safe_box": "pulso-3d@1.0.0#/engine_params/qa/safe_box",
+    "/qa/silence_s": "pulso-3d@1.0.0#/engine_params/qa/silence_s",
+    "/qa/black_s": "pulso-3d@1.0.0#/engine_params/qa/black_s",
+    "/qa/lufs": "pulso-3d@1.0.0#/engine_params/qa/lufs",
+    "/qa/tolerance_lu": "pulso-3d@1.0.0#/engine_params/qa/tolerance_lu",
+    "/qa/peak_dbtp": "pulso-3d@1.0.0#/engine_params/qa/peak_dbtp",
+    "/qa/normalize": "overrides.json@3#/qa/normalize",
+    "/qa/normalize_tp": "pulso-3d@1.0.0#/engine_params/qa/normalize_tp",
+    "/qa/ignore_tail_silence": "pulso-3d@1.0.0#/engine_params/qa/ignore_tail_silence",
+    "/effects": "overrides.json@3#/effects",
+    "/split/enabled": "pulso-3d@1.0.0#/engine_params/split/enabled",
+    "/broll/enabled": "pulso-3d@1.0.0#/engine_params/broll/enabled",
+    "/grade/enabled": "pulso-3d@1.0.0#/engine_params/grade/enabled",
+    "/audio/enabled": "pulso-3d@1.0.0#/engine_params/audio/enabled"
+  },
+  "discarded": {
+    "/identity/font": [
+      {
+        "source": "pulso-3d@1.0.0#/engine_params/identity/font",
+        "value": "Montserrat",
+        "reason": "identity_tokens"
+      }
+    ],
+    "/identity/accent": [
+      {
+        "source": "pulso-3d@1.0.0#/engine_params/identity/accent",
+        "value": "#FFAA00",
+        "reason": "identity_tokens"
+      }
+    ],
+    "/identity/logo": [
+      {
+        "source": "pulso-3d@1.0.0#/engine_params/identity/logo",
+        "value": "",
+        "reason": "identity_tokens"
+      }
+    ],
+    "/identity/watermark": [
+      {
+        "source": "pulso-3d@1.0.0#/engine_params/identity/watermark",
+        "value": "",
+        "reason": "identity_tokens"
+      }
+    ],
+    "/identity/tone": [
+      {
+        "source": "pulso-3d@1.0.0#/engine_params/identity/tone",
+        "value": "neutro",
+        "reason": "identity_tokens"
+      }
+    ],
+    "/caption/style": [
+      {
+        "source": "cliente-z@2.0.0#/editorial_defaults/talking_head/caption/style",
+        "value": "discreta",
+        "reason": "category_mismatch"
+      },
+      {
+        "source": "cliente-z@2.0.0#/editorial_defaults/promo_musical/caption/style",
+        "value": "discreta",
+        "reason": "locked_params"
+      }
+    ],
+    "/caption/size_px": [
+      {
+        "source": "cliente-z@2.0.0#/editorial_defaults/talking_head/caption/size_px",
+        "value": 66,
+        "reason": "category_mismatch"
+      },
+      {
+        "source": "pulso-3d@1.0.0#/engine_params/caption/size_px",
+        "value": 148,
+        "reason": "editorial_defaults"
+      }
+    ],
+    "/caption/y_px": [
+      {
+        "source": "cliente-z@2.0.0#/editorial_defaults/talking_head/caption/y_px",
+        "value": 1280,
+        "reason": "category_mismatch"
+      }
+    ],
+    "/camera/allow_return": [
+      {
+        "source": "cliente-z@2.0.0#/editorial_defaults/talking_head/camera/allow_return",
+        "value": false,
+        "reason": "category_mismatch"
+      },
+      {
+        "source": "cliente-z@2.0.0#/editorial_defaults/podcast/camera/allow_return",
+        "value": false,
+        "reason": "category_mismatch"
+      }
+    ],
+    "/cuts/style": [
+      {
+        "source": "cliente-z@2.0.0#/editorial_defaults/talking_head/cuts/style",
+        "value": "steady",
+        "reason": "category_mismatch"
+      },
+      {
+        "source": "cliente-z@2.0.0#/editorial_defaults/institucional/cuts/style",
+        "value": "steady",
+        "reason": "category_mismatch"
+      }
+    ],
+    "/caption/max_lines": [
+      {
+        "source": "pulso-3d@1.0.0#/engine_params/caption/max_lines",
+        "value": 1,
+        "reason": "editorial_defaults"
+      }
+    ],
+    "/timing/graphic_delay_s": [
+      {
+        "source": "pulso-3d@1.0.0#/engine_params/timing/graphic_delay_s",
+        "value": 0.2,
+        "reason": "project_override"
+      }
+    ],
+    "/qa/normalize": [
+      {
+        "source": "pulso-3d@1.0.0#/engine_params/qa/normalize",
+        "value": true,
+        "reason": "project_override"
+      }
+    ],
+    "/effects": [
+      {
+        "source": "pulso-3d@1.0.0#/engine_params/effects",
+        "value": [
+          "light"
+        ],
+        "reason": "project_override"
+      }
+    ]
+  },
+  "locked_params": [
+    "/caption/style"
+  ]
+}
