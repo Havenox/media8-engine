@@ -15,6 +15,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3.12-venv \
     python3.12-dev \
     curl \
+    git \
     ca-certificates \
     xz-utils \
     libgl1 \
@@ -58,6 +59,7 @@ RUN uv pip install --python /opt/venv/bin/python \
     "httpx>=0.28.0" \
     "mcp>=2.0.0,<3" \
     "boto3>=1.35.0" \
+    "jsonschema>=4.23,<5" \
     "pytest>=8.0"
 
 # 2. RapidOCR sem sobrescrever opencv-python-headless nem onnxruntime-gpu

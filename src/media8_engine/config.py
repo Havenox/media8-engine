@@ -25,6 +25,8 @@ class Settings(BaseSettings):
     scheduler_max_heavy_streak: int = 5
     scheduler_hf_vram_mb: int = 2000
     scheduler_hf_ram_mb: int = 256
+    scheduler_webgl_extra_ram_mb: int = 2048
+    scheduler_webgl_timeout_sec: int = 3600
 
     # Serviços satélites
     bgr_url: str = "http://host.docker.internal:8765"

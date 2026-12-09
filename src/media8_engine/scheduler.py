@@ -39,6 +39,8 @@ class ScheduledLease:
     ram_mb: int
     acquired_at: float
     expires_at: float
+    render_profile: str | None = None
+    managed: bool = False
 
 
 @dataclass
@@ -52,6 +54,7 @@ class _Waiter:
     ram_mb: int
     ttl_sec: int
     enqueued_at: float
+    render_profile: str | None = None
     cancelled: bool = False
 
 
@@ -73,6 +76,8 @@ class ResourceScheduler(GpuLockManager):
         max_heavy_streak: int = 5,
         hf_vram_mb: int | None = None,
         hf_ram_mb: int | None = None,
+        webgl_extra_ram_mb: int = 2048,
+        webgl_timeout_sec: int = 3600,
     ) -> None:
         super().__init__(state_dir, default_ttl_sec=default_ttl_sec)
         self.default_acquire_timeout_sec = float(default_acquire_timeout_sec)
@@ -86,6 +91,10 @@ class ResourceScheduler(GpuLockManager):
                 int(hf_vram_mb if hf_vram_mb is not None else def_vram),
                 int(hf_ram_mb if hf_ram_mb is not None else def_ram),
             )
+        if webgl_extra_ram_mb < 0 or webgl_timeout_sec <= 0:
+            raise ValueError("Reserva ou timeout de WebGL inválido")
+        self.webgl_extra_ram_mb = webgl_extra_ram_mb
+        self.webgl_timeout_sec = webgl_timeout_sec
         self.pool_limits: dict[str, int] = {
             "ai_heavy": max(1, int(max_ai_heavy)),
             "ai_light_gpu": max(1, int(max_ai_light)),
@@ -126,7 +135,7 @@ class ResourceScheduler(GpuLockManager):
 
     def _evict_expired_sync(self) -> None:
         now = time.time()
-        expired_ids = [lid for lid, lease in self._active_leases.items() if now > lease.expires_at]
+        expired_ids = [lid for lid, lease in self._active_leases.items() if not lease.managed and now > lease.expires_at]
         if not expired_ids:
             return
         for lid in expired_ids:
@@ -146,6 +155,13 @@ class ResourceScheduler(GpuLockManager):
 
     def _can_admit(self, w: _Waiter) -> bool:
         pool_counts = Counter(l.pool for l in self._active_leases.values())
+        if w.pool == "render_hf":
+            if any(l.render_profile == "webgl-heavy" for l in self._active_leases.values()):
+                return False
+            if w.render_profile == "webgl-heavy" and pool_counts[w.pool]:
+                return False
+            if any(q.pool == w.pool and not q.cancelled and q.render_profile == "webgl-heavy" and q.seq < w.seq for q in self._waiters):
+                return False
         if pool_counts[w.pool] >= self.pool_limits.get(w.pool, 1):
             return False
         used_vram = sum(l.vram_mb for l in self._active_leases.values())
@@ -183,9 +199,18 @@ class ResourceScheduler(GpuLockManager):
         operation: str,
         ttl_sec: int | None = None,
         timeout_sec: float | None = None,
+        render_profile: str | None = None,
+        managed: bool = False,
     ) -> ScheduledLease:  # type: ignore[override]
         pool, vram_mb, ram_mb = self._profile_for(service)
         ttl = int(ttl_sec or self.default_ttl_sec)
+        if render_profile not in (None,"dom-2d","webgl-light","webgl-heavy") or (render_profile and pool != "render_hf"):
+            raise ValueError("Perfil de render inválido")
+        if render_profile == "webgl-heavy":
+            ram_mb += self.webgl_extra_ram_mb
+            ttl = max(ttl, self.webgl_timeout_sec)
+        if ram_mb > self.ram_budget_mb or vram_mb > self.vram_budget_mb:
+            raise ValueError(f"Reserva excede orçamento para {service}: RAM={ram_mb} MB VRAM={vram_mb} MB")
         wait_timeout = float(timeout_sec if timeout_sec is not None else self.default_acquire_timeout_sec)
 
         async with self._cond:
@@ -199,7 +224,7 @@ class ResourceScheduler(GpuLockManager):
                 vram_mb=vram_mb,
                 ram_mb=ram_mb,
                 ttl_sec=ttl,
-                enqueued_at=time.time(),
+                enqueued_at=time.time(), render_profile=render_profile,
             )
             self._waiters.append(waiter)
             deadline = time.monotonic() + wait_timeout
@@ -218,7 +243,7 @@ class ResourceScheduler(GpuLockManager):
                             vram_mb=vram_mb,
                             ram_mb=ram_mb,
                             acquired_at=now,
-                            expires_at=now + ttl,
+                            expires_at=now + ttl, render_profile=render_profile, managed=managed,
                         )
                         self._active_leases[lease.lease_id] = lease
                         if pool == "ai_heavy":
@@ -228,6 +253,7 @@ class ResourceScheduler(GpuLockManager):
                                 self._last_heavy_service = service
                                 self._heavy_streak = 1
                         self._persist_state()
+                        self._cond.notify_all()
                         return lease
 
                     rem = deadline - time.monotonic()
@@ -238,7 +264,7 @@ class ResourceScheduler(GpuLockManager):
                     except asyncio.TimeoutError:
                         # Acorda periodicamente para checar expiração de leases
                         continue
-            except Exception:
+            except BaseException:
                 waiter.cancelled = True
                 if waiter in self._waiters:
                     self._waiters.remove(waiter)
@@ -266,13 +292,15 @@ class ResourceScheduler(GpuLockManager):
         operation: str,
         ttl_sec: int | None = None,
         timeout_sec: float | None = None,
+        render_profile: str | None = None,
+        managed: bool = False,
     ) -> AsyncIterator[ScheduledLease]:  # type: ignore[override]
         lease = await self.acquire(
             owner=owner,
             service=service,
             operation=operation,
             ttl_sec=ttl_sec,
-            timeout_sec=timeout_sec,
+            timeout_sec=timeout_sec, render_profile=render_profile, managed=True,
         )
         try:
             yield lease
@@ -297,6 +325,11 @@ class ResourceScheduler(GpuLockManager):
                 "ram_budget_mb": self.ram_budget_mb,
                 "ram_reserved_mb": used_ram,
                 "pool_limits": dict(self.pool_limits),
+                "render_hf_effective": 1 if any(x.render_profile == "webgl-heavy" for x in [*self._active_leases.values(), *self._waiters]) else self.pool_limits["render_hf"],
+                "render_hf_reason": "webgl-heavy" if any(x.render_profile=="webgl-heavy" for x in [*self._active_leases.values(),*self._waiters]) else "configured",
+                "webgl_extra_ram_mb": self.webgl_extra_ram_mb,
+                "webgl_timeout_sec": self.webgl_timeout_sec,
+                "queue": [asdict(w) for w in self._waiters],
                 "pool_active": pool_active,
                 "waiting_by_pool": waiting_pools,
                 "last_heavy_service": self._last_heavy_service,

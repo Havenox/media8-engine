@@ -21,6 +21,18 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
     mcp = MCPServer("media8-engine")
 
     @mcp.tool()
+    def m8_skills_list() -> str:
+        """Lista metadados dos pacotes instalados."""
+        from .skill_registry import listing
+        return json.dumps(listing(settings),ensure_ascii=False)
+
+    @mcp.tool()
+    def m8_skills_read(skill_id: str,version:str,reference:str|None=None) -> str:
+        """Lê instruções, bridge ou uma referência declarada pelo pacote."""
+        from .skill_registry import instructions
+        return json.dumps(instructions(settings,skill_id,version,reference),ensure_ascii=False)
+
+    @mcp.tool()
     def m8_ref_profiles_list(platform: str | None=None, stable_id: str | None=None, sha256: str | None=None) -> str:
         """Consulta análises de referência publicadas por plataforma e ID ou por SHA-256."""
         from . import ref_profiles as refs

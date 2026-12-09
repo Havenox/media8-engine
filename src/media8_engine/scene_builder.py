@@ -192,6 +192,14 @@ def _compile(
     cenas_dir = hf_dir / "compositions" / "cenas"
 
     resolved = recipe.resolve_project(settings, project_id, spec)
+    from .skill_registry import mount
+    from .editorial_schema import SkillRef, check
+    requested = spec.get("skills", [])
+    check(list[SkillRef], requested, "/skills")
+    refs = {entry["ref"]:entry for entry in resolved["skills_used"]}
+    refs.update({entry["ref"]:entry for entry in requested})
+    resolved["skills_used"] = list(refs.values())
+    resolved["render_profile"] = mount(settings,hf_dir,resolved["skills_used"])
     effective = resolved["effective"]
     kit = recipe.project_view(effective, resolved["brand_kit"])
     rules = kit["rules"]

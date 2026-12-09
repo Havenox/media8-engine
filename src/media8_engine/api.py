@@ -20,6 +20,7 @@ from media8_engine import (
     asset_curator,
     brand_kits,
     edit_presets,
+    skill_registry,
     ref_profiles,
     camera_captions,
     clients,
@@ -95,6 +96,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         max_heavy_streak=cfg.scheduler_max_heavy_streak,
         hf_vram_mb=cfg.scheduler_hf_vram_mb,
         hf_ram_mb=cfg.scheduler_hf_ram_mb,
+        webgl_extra_ram_mb=cfg.scheduler_webgl_extra_ram_mb,
+        webgl_timeout_sec=cfg.scheduler_webgl_timeout_sec,
     )
     job_queue = EngineJobQueue(cfg.state_dir)
     mcp_srv = create_mcp_server(cfg, gpu_lock, job_queue=job_queue)
@@ -660,6 +663,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return result
 
         return await _run_or_enqueue(async_job, batch_id, req.project_id, "rea_analyze", _work)
+
+    @app.post("/v1/admin/skills/install", dependencies=[Depends(require_api_key),Depends(require_admin)])
+    async def install_skill(body: dict):
+        try:
+            return await skill_registry.install(cfg,gpu_lock,body)
+        except (ValueError, OSError) as exc:
+            raise HTTPException(422,str(exc)) from exc
+
+    @app.get("/v1/library/skills", dependencies=[Depends(require_api_key)])
+    def list_skills():
+        return {"skills":skill_registry.listing(cfg)}
+
+    @app.get("/v1/library/skills/{skill_id}/{version}", dependencies=[Depends(require_api_key)])
+    def read_skill(skill_id: str,version: str,reference: str | None=None):
+        try:
+            return skill_registry.instructions(cfg,skill_id,version,reference)
+        except (ValueError,FileNotFoundError) as exc:
+            raise HTTPException(404,str(exc)) from exc
 
     @app.get("/v1/library/ref-profiles", dependencies=[Depends(require_api_key)])
     def list_refs(platform: str | None=None, stable_id: str | None=None, sha256: str | None=None):

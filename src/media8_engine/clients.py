@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import AsyncExitStack
+import asyncio
 import hashlib
 import json
 import time
@@ -251,6 +252,7 @@ async def render_project_via_hf(
     quality: str = "delivery",
     fps: float | None = None,
     gpu: bool = True,
+    render_profile: str | None = None,
 ) -> dict[str, Any]:
     """Dispara render direto no hf-renderer (:9847) sob GPU Lock e salva em output_mp4 via streaming."""
     try:
@@ -258,9 +260,15 @@ async def render_project_via_hf(
     except ValueError:
         project_dir_arg = str(project_hf_dir)
 
-    if fps is None:
-        from .recipe import resolve_project
-        fps = resolve_project(settings, project_hf_dir.parent.name)["effective"]["canvas"]["fps"]
+    from .recipe import resolve_project
+    if fps is None or render_profile is None:
+        resolved = resolve_project(settings, project_hf_dir.parent.name)
+        if fps is None:
+            fps = resolved["effective"]["canvas"]["fps"]
+        if render_profile is None:
+            render_profile = resolved["render_profile"]
+    is_heavy = render_profile == "webgl-heavy"
+    execution_timeout = settings.scheduler_webgl_timeout_sec if is_heavy else 1800
     payload = {
         "projectDir": project_dir_arg,
         "format": "mp4",
@@ -275,9 +283,12 @@ async def render_project_via_hf(
     completed_evt: dict[str, Any] | None = None
     last_stage_ts = 0.0
     last_stage_pct = -1
-    async with gpu_lock.hold(owner="media8-engine", service="hf-renderer", operation=f"render:{project_hf_dir.parent.name}"):
+    from .scheduler import ResourceScheduler
+    lease_options = {"render_profile":render_profile} if isinstance(gpu_lock, ResourceScheduler) else {}
+    async def capture():
+        nonlocal completed_evt, last_stage_ts, last_stage_pct
         report_job_stage("hf_renderer:connecting")
-        async with httpx.AsyncClient(timeout=1800.0) as client:
+        async with asyncio.timeout(execution_timeout), httpx.AsyncClient(timeout=execution_timeout) as client:
             async with client.stream(
                 "POST",
                 f"{settings.hf_renderer_url.rstrip('/')}/render/stream",
@@ -336,6 +347,15 @@ async def render_project_via_hf(
             except Exception:
                 tmp.unlink(missing_ok=True)
                 raise
+
+    async with gpu_lock.hold(owner="media8-engine", service="hf-renderer", operation=f"render:{project_hf_dir.parent.name}", **lease_options):
+        # Manter a reserva durante o encerramento real do stream quando o chamador cancela.
+        task=asyncio.create_task(capture())
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await asyncio.shield(task)
+            raise
 
     return {
         "output_mp4": str(output_mp4),
