@@ -138,34 +138,51 @@ async def handle_ingest_url(
         return StreamingResponse(_pass_through(), media_type="video/mp4", headers=resp_headers)
 
     if req.intent == "rea_analyze":
-        stage_dir = settings.ingest_tmp_dir / f"rea_{uuid.uuid4().hex[:10]}"
-        stage_dir.mkdir(parents=True, exist_ok=True)
-        tmp_mp4 = stage_dir / "reference.mp4"
-        try:
-            stack, dl_resp = await clients.open_downloader_stream(
-                settings,
-                url=req.url,
-                max_height=req.max_height,
-                normalize_h264=req.normalize_h264,
-            )
-            meta = _media_headers_dict(dl_resp.headers)
+        from . import ref_profiles as refs
+        info = await clients.inspect_url_via_downloader(settings, url=req.url)
+        pub = refs.publication(info, req.url)
+        root = refs.library_root(settings)
+        wanted = refs.options(settings, req.lang, req.ocr, req.stems, req.packaging)
+        variant = {"max_height":req.max_height,"normalize_h264":req.normalize_h264}
+        async with refs.flight(root,"url:"+refs.publication_key(pub)):
+            cached = refs.for_publication(root, pub, wanted, variant, req.refresh)
+            if cached:
+                async with refs.flight(root,"profile:"+cached["id"]):
+                    refs.remember(root,cached,pub)
+                    await refs.retry_cleanup(settings,cached)
+                result=refs.response(root,cached)
+                refs.bind(settings,req.project_id,result)
+                return {"intent":"rea_analyze", "url":req.url,"media":cached["variant"],"rea":result}
+            stage_dir = settings.ingest_tmp_dir / f"rea_{uuid.uuid4().hex[:10]}"
+            stage_dir.mkdir(parents=True, exist_ok=True)
+            tmp_mp4 = stage_dir / "reference.mp4"
             try:
-                await _stream_to_temp_file(dl_resp, tmp_mp4, meta["sha256"])
-            finally:
-                await stack.aclose()
+                stack, dl_resp = await clients.open_downloader_stream(
+                    settings,
+                    url=req.url,
+                    max_height=req.max_height,
+                    normalize_h264=req.normalize_h264,
+                )
+                meta = _media_headers_dict(dl_resp.headers)
+                try:
+                    await _stream_to_temp_file(dl_resp, tmp_mp4, meta["sha256"])
+                finally:
+                    await stack.aclose()
 
-            rea_res = await clients.analyze_file_via_rea(
-                settings,
-                gpu_lock,
-                file_path=tmp_mp4,
-                lang=req.lang,
-                ocr=req.ocr,
-                stems=req.stems,
-                packaging=req.packaging,
-            )
-            return {"intent": "rea_analyze", "url": req.url, "media": meta, "rea": rea_res}
-        finally:
-            shutil.rmtree(stage_dir, ignore_errors=True)
+                rea_res = await clients.analyze_file_via_rea(
+                    settings,
+                    gpu_lock,
+                    file_path=tmp_mp4,
+                    pub=pub, variant={**meta,"request":variant}, refresh=req.refresh,
+                    lang=req.lang,
+                    ocr=req.ocr,
+                    stems=req.stems,
+                    packaging=req.packaging,
+                )
+                refs.bind(settings,req.project_id,rea_res)
+                return {"intent": "rea_analyze", "url": req.url, "media": meta, "rea": rea_res}
+            finally:
+                shutil.rmtree(stage_dir, ignore_errors=True)
 
     # save_inbox | save_reference | save_asset
     proj = _require_hot_project(settings, req.project_id)

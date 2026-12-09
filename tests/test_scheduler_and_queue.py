@@ -164,6 +164,6 @@ def test_async_job_queue_batch_isolation_cancel_and_25_mcp_tools(tmp_path: Path,
                 json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
             ).json()["result"]["tools"]
         }
-        assert len(tools) == 28
+        assert len(tools) == 30
         assert {"m8_edit_presets_list", "m8_edit_preset_read", "m8_edit_preset_save"} <= tools
         assert {"m8_brand_kit_save", "m8_brand_kit_evolve", "m8_project_feedback_log", "m8_job_status", "m8_batch_status"} <= tools

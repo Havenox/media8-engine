@@ -47,6 +47,7 @@ class ReaAnalyzeRequest(BaseModel):
     ocr: bool = True
     stems: bool = True
     packaging: bool = True
+    refresh: bool = False
 
 
 class SliceBrollRequest(BaseModel):
@@ -114,6 +115,7 @@ class IngestUrlRequest(BaseModel):
     ocr: bool = True
     stems: bool = True
     packaging: bool = True
+    refresh: bool = False
     max_height: int | None = Field(default=None, ge=240, le=2160)
     normalize_h264: bool = True
     prepare_broll: bool = True

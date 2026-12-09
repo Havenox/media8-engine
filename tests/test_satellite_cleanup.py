@@ -49,6 +49,13 @@ def test_satellite_clients_cleanup_jobs_on_success_and_failure(tmp_path: Path, m
                 return httpx.Response(200, json={"job_id": "bgr_fail"}, request=req)
             raise AssertionError(url)
 
+        def stream(self,method,url,**kwargs):
+            from contextlib import asynccontextmanager
+            @asynccontextmanager
+            async def response():
+                yield httpx.Response(200, json={"shots":[]}, request=httpx.Request(method,url))
+            return response()
+
         async def get(self, url: str, **_kwargs):
             req = httpx.Request("GET", url)
             calls.append(("GET", url, None))

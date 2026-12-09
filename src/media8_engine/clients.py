@@ -121,35 +121,12 @@ async def analyze_reference_via_rea(
     ocr: bool = True,
     stems: bool = True,
     packaging: bool = True,
+    refresh: bool = False,
 ) -> dict[str, Any]:
-    payload = {
-        "server_path": str(server_path),
-        "lang": lang,
-        "ocr": ocr,
-        "stems": stems,
-        "packaging": packaging,
-        "engine": "hyperframes",
-    }
-    headers = _headers(api_key=settings.rea_video_api_key)
-    job_id: str | None = None
-    async with gpu_lock.hold(owner="media8-engine", service="rea-video", operation=f"decompose:{server_path.name}"):
-        async with httpx.AsyncClient(timeout=900.0) as client:
-            try:
-                r = await client.post(
-                    f"{settings.rea_video_url.rstrip('/')}/v1/decompose-json?wait=true",
-                    json=payload,
-                    headers=headers,
-                )
-                r.raise_for_status()
-                data = r.json()
-                job_id = data.get("job_id")
-                return data
-            finally:
-                if job_id:
-                    try:
-                        await client.delete(f"{settings.rea_video_url.rstrip('/')}/v1/jobs/{job_id}", headers=headers)
-                    except Exception:
-                        pass
+    from . import ref_profiles
+    async with httpx.AsyncClient(timeout=900) as client:
+        return await ref_profiles.collect(settings, gpu_lock, client, _headers(api_key=settings.rea_video_api_key),
+            server_path, ref_profiles.options(settings, lang, ocr, stems, packaging), multipart=False, refresh=refresh)
 
 
 async def cutout_via_bgremover(
@@ -450,34 +427,12 @@ async def analyze_file_via_rea(
     ocr: bool = True,
     stems: bool = True,
     packaging: bool = True,
+    pub: dict | None = None,
+    variant: dict | None = None,
+    refresh: bool = False,
 ) -> dict[str, Any]:
-    """Envia MP4 efêmero via multipart para o rea-video sob GPU Lock e garante DELETE do job no finally."""
-    cfg_obj = {
-        "lang": lang,
-        "ocr": ocr,
-        "stems": stems,
-        "packaging": packaging,
-        "engine": "hyperframes",
-    }
-    headers = _headers(api_key=settings.rea_video_api_key)
-    job_id: str | None = None
-    async with gpu_lock.hold(owner="media8-engine", service="rea-video", operation=f"decompose:{file_path.name}"):
-        async with httpx.AsyncClient(timeout=900.0) as client:
-            try:
-                with file_path.open("rb") as fh:
-                    r = await client.post(
-                        f"{settings.rea_video_url.rstrip('/')}/v1/decompose?wait=true",
-                        files={"file": (file_path.name, fh, "video/mp4")},
-                        data={"config": json.dumps(cfg_obj)},
-                        headers=headers,
-                    )
-                    r.raise_for_status()
-                    data = r.json()
-                    job_id = data.get("job_id")
-                    return data
-            finally:
-                if job_id:
-                    try:
-                        await client.delete(f"{settings.rea_video_url.rstrip('/')}/v1/jobs/{job_id}", headers=headers)
-                    except Exception:
-                        pass
+    from . import ref_profiles
+    async with httpx.AsyncClient(timeout=900) as client:
+        return await ref_profiles.collect(settings, gpu_lock, client, _headers(api_key=settings.rea_video_api_key),
+            file_path, ref_profiles.options(settings, lang, ocr, stems, packaging), multipart=True,
+            pub=pub, variant=variant, refresh=refresh)

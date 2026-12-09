@@ -21,6 +21,21 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
     mcp = MCPServer("media8-engine")
 
     @mcp.tool()
+    def m8_ref_profiles_list(platform: str | None=None, stable_id: str | None=None, sha256: str | None=None) -> str:
+        """Consulta análises de referência publicadas por plataforma e ID ou por SHA-256."""
+        from . import ref_profiles as refs
+        return json.dumps(refs.catalog(refs.library_root(settings),platform,stable_id,sha256))
+
+    @mcp.tool()
+    def m8_ref_profile_read(profile_id:str,revision:int,pointer:str | None=None) -> str:
+        """Lê o índice ou um trecho por JSON Pointer. O ponteiro vazio devolve o breakdown completo."""
+        from . import ref_profiles as refs
+        root=refs.library_root(settings)
+        if pointer is not None:
+            return json.dumps(refs.evidence(root,profile_id,revision,pointer),ensure_ascii=False)
+        return json.dumps(edit_presets.read(refs.revision_dir(root,profile_id,revision)/"profile.json"),ensure_ascii=False)
+
+    @mcp.tool()
     def m8_edit_presets_list() -> str:
         """Lista os edit-presets e identifica a seleção padrão da biblioteca."""
         root = settings.library_dir
@@ -135,7 +150,9 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
             project_id=project_id or None,
             rel_path=rel_path or None,
         )
+        from .ref_profiles import bind
         res = await clients.analyze_reference_via_rea(settings, gpu_lock, server_path=target, lang=lang)
+        bind(settings, project_id, res)
         return json.dumps(res, ensure_ascii=False, indent=2)
 
     @mcp.tool()

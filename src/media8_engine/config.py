@@ -33,6 +33,8 @@ class Settings(BaseSettings):
     whisperx_api_key: str = ""
     rea_video_url: str = "http://host.docker.internal:8785"
     rea_video_api_key: str = ""
+    rea_analyzer_revision: str = "rea-video@0.1.0"
+    rea_models_revision: str = "uvr-mdx-inst-hq3-yunet-2023mar"
     hf_studio_url: str = "http://localhost:3010"
     hf_renderer_url: str = "http://host.docker.internal:9847"
     hf_renderer_token: str = ""

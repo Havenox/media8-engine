@@ -94,6 +94,9 @@ def test_ingest_url_rea_analyze_cleans_staging_on_success_and_error(tmp_path: Pa
     async def _fake_stream(_cfg, **_kwargs):
         return AsyncExitStack(), _FakeStreamResp(sample)
 
+    async def inspect(_cfg,*,url):
+        return {"platform":"tiktok","id":"1","normalized_url":url}
+    monkeypatch.setattr(clients,"inspect_url_via_downloader",inspect)
     seen_files: list[Path] = []
 
     async def _fake_rea(_cfg, _lock, *, file_path: Path, **_kwargs):

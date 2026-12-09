@@ -20,6 +20,7 @@ from media8_engine import (
     asset_curator,
     brand_kits,
     edit_presets,
+    ref_profiles,
     camera_captions,
     clients,
     qa_gate,
@@ -652,11 +653,49 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
         async def _work():
-            return await clients.analyze_reference_via_rea(
-                cfg, gpu_lock, server_path=target, lang=req.lang, ocr=req.ocr, stems=req.stems, packaging=req.packaging
+            result = await clients.analyze_reference_via_rea(
+                cfg, gpu_lock, server_path=target, lang=req.lang, ocr=req.ocr, stems=req.stems, packaging=req.packaging, refresh=req.refresh
             )
+            ref_profiles.bind(cfg, req.project_id, result)
+            return result
 
         return await _run_or_enqueue(async_job, batch_id, req.project_id, "rea_analyze", _work)
+
+    @app.get("/v1/library/ref-profiles", dependencies=[Depends(require_api_key)])
+    def list_refs(platform: str | None=None, stable_id: str | None=None, sha256: str | None=None):
+        return {"ref_profiles": ref_profiles.catalog(ref_profiles.library_root(cfg),platform,stable_id,sha256)}
+
+    def ref_directory(profile_id: str, revision: int):
+        try:
+            return ref_profiles.revision_dir(ref_profiles.library_root(cfg),profile_id,revision)
+        except (FileNotFoundError,ValueError) as exc:
+            raise HTTPException(404,str(exc)) from exc
+
+    @app.get("/v1/library/ref-profiles/{profile_id}/{revision}", dependencies=[Depends(require_api_key)])
+    def read_ref(profile_id: str, revision: int):
+        directory=ref_directory(profile_id,revision)
+        doc=edit_presets.read(directory/"profile.json")
+        return {**doc,"publications":ref_profiles.publications(ref_profiles.library_root(cfg),doc)}
+
+    @app.get("/v1/library/ref-profiles/{profile_id}/{revision}/breakdown", dependencies=[Depends(require_api_key)])
+    def ref_breakdown(profile_id: str, revision: int):
+        return FileResponse(ref_directory(profile_id,revision)/"breakdown.json",media_type="application/json")
+
+    @app.get("/v1/library/ref-profiles/{profile_id}/{revision}/files/{rel_path:path}", dependencies=[Depends(require_api_key)])
+    def ref_file(profile_id: str, revision: int,rel_path:str):
+        directory=ref_directory(profile_id,revision)
+        manifest=edit_presets.read(directory/"files.json")
+        if rel_path not in manifest:
+            raise HTTPException(404,"Artefato ausente")
+        return FileResponse(edit_presets.asset(directory,manifest[rel_path]["path"]))
+
+    @app.get("/v1/library/ref-profiles/{profile_id}/{revision}/evidence", dependencies=[Depends(require_api_key)])
+    def ref_evidence(profile_id:str, revision:int, pointer:str):
+        ref_directory(profile_id,revision)
+        try:
+            return ref_profiles.evidence(ref_profiles.library_root(cfg),profile_id,revision,pointer)
+        except (KeyError,IndexError,ValueError) as exc:
+            raise HTTPException(404,"Evidência ausente") from exc
 
     @app.get("/v1/library/brand-kits", dependencies=[Depends(require_api_key)])
     def list_brand_kits():

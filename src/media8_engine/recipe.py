@@ -207,6 +207,9 @@ def resolve_project(settings, project_id, spec=None):
         ),
         revision=previous.get("revision", 0) + 1,
     )
+    bound = recipe / "references.json"
+    if bound.is_file():
+        result["evidence"] = list(dict.fromkeys([*result["evidence"], *(r["ref"] for r in library.read(bound))]))
     if (
         previous
         and same
