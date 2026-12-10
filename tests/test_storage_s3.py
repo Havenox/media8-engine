@@ -240,3 +240,16 @@ def test_invalid_backend_and_health_contract(tmp_path: Path) -> None:
         assert body["storage_backend"] == "s3"
         assert body["s3_configured"] is True
         assert body["s3_endpoint"] == "http://127.0.0.1:9000"
+
+def test_skills_runtime_survives_warm_hot_via_s3(tmp_path):
+    cfg=_make_settings(tmp_path,backend="s3")
+    project=_seed_project(cfg,"runtime")
+    rel=Path("hf/assets/skills/demo/1.0.0/runtime.js")
+    (project/rel).parent.mkdir(parents=True)
+    content=b"export const runtime = true;"
+    (project/rel).write_bytes(content)
+    fake=FakeS3Client()
+    storage_manager.transition_tier(cfg,"runtime","WARM",s3_client=fake)
+    storage_manager.transition_tier(cfg,"runtime","HOT",s3_client=fake)
+    assert not (project/rel).is_symlink()
+    assert (project/rel).read_bytes()==content

@@ -72,6 +72,7 @@ RUN uv pip install --python /opt/venv/bin/python "rapidocr-onnxruntime>=1.3,<2" 
 COPY vendor_helpers ./vendor_helpers
 COPY pyproject.toml ./
 COPY src ./src
+COPY scripts ./scripts
 RUN uv pip install --python /opt/venv/bin/python --no-deps --no-build-isolation -e .
 
 # Validação em build: ONNX CUDA + libs CUDA 12 + MCP SDK + boto3
