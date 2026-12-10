@@ -194,12 +194,19 @@ def _compile(
     resolved = recipe.resolve_project(settings, project_id, spec)
     from .skill_registry import mount
     from .editorial_schema import SkillRef, check
-    requested = spec.get("skills", [])
+    requested = spec.get("skills")
+    if requested is None:
+        last_path = proj / "recipe" / "resolved-config.json"
+        last = recipe.library.read(last_path) if last_path.is_file() else {}
+        requested = last.get("skills_used", []) if last.get("edit_preset") == resolved["edit_preset"] else []
+    if any(i.get("module", "").startswith("liquid-glass-card@") for i in spec.get("motion_instances", [])):
+        if not any(skill.get("ref") == "apple-liquid-glass@1.0.0" for skill in requested):
+            requested = [*requested, {"ref":"apple-liquid-glass@1.0.0","inputs":{}}]
     check(list[SkillRef], requested, "/skills")
     refs = {entry["ref"]:entry for entry in resolved["skills_used"]}
     refs.update({entry["ref"]:entry for entry in requested})
     resolved["skills_used"] = list(refs.values())
-    resolved["render_profile"] = mount(settings,hf_dir,resolved["skills_used"])
+
     effective = resolved["effective"]
     kit = recipe.project_view(effective, resolved["brand_kit"])
     rules = kit["rules"]
@@ -228,6 +235,14 @@ def _compile(
     total_dur = round(voice_dur + hold_end_s + end_card_s, 3)
 
     words, timing_source = load_project_words(proj, spec)
+    from . import edit_events, motion_modules
+    events = edit_events.build(proj,spec,words,timing_source,voice_dur,kit["fps"],resolved["revision"])
+    previous_modules = proj/"recipe"/"motion-instances.json"
+    old = recipe.library.read(previous_modules) if previous_modules.is_file() else []
+    instances,module_html = motion_modules.compose(spec,resolved,hf_dir,events,total_dur,old)
+    resolved["render_profile"] = mount(settings,hf_dir,resolved["skills_used"])
+    resolved["motion_modules"] = list(dict.fromkeys([*resolved["motion_modules"], *(i["module"] for i in instances)]))
+    module_script = motion_modules.runtime(instances,kit["fps"])
     face_segments, _fw, _fh = load_face_segments(proj)
     cut_points = load_cut_points(proj)
 
@@ -497,6 +512,7 @@ def _compile(
 <div id="pecas" data-track-index="67" data-timeline-label="Camada das peças">
   {"".join(scene_divs)}
   {"".join(cap_divs)}
+  {module_html}
 </div>
 </div>
 <audio id="voz" data-volume="{voice_volume:g}" src="assets/cut.mp4" data-start="0" data-duration="{voice_dur:.3f}" data-media-start="0.0" data-track-index="80" data-timeline-label="Voz"></audio>
@@ -507,10 +523,18 @@ const tl = gsap.timeline({{ paused: true }});
 {tl_all}
 window.__timelines["main"] = tl;
 </script>
+{module_script}
 </body></html>
 """
     (hf_dir / "index.html").write_text(html_out, encoding="utf-8")
 
+    for name,data in (
+        (resolved["events"],events),("events.json",events),
+        (resolved["inputs_manifest"],{"media": events["source"],"sha256":events["source_sha256"],"words_sha256":events["words_sha256"]}),
+        ("motion-instances.json",instances),
+        (f"motion-instances-r{resolved['revision']}.json",instances),
+    ):
+        recipe.library.write(recipe_dir/name,data)
     recipe.save(recipe_dir, resolved)
     return {
         "project_id": project_id,
@@ -522,6 +546,7 @@ window.__timelines["main"] = tl;
         "timing_source": timing_source,
         "compiled_scenes": compiled_ids,
         "locked_scenes_preserved": locked_ids,
+        "motion_instances": instances,
         "captions_count": len(cap_divs),
         "sfx_count": len(sfx_clips),
         "gsap_local": has_local_gsap,

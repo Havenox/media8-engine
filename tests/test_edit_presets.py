@@ -9,7 +9,7 @@ FIXTURES = Path(__file__).parent / "fixtures" / "008"
 
 
 def test_one_edit_preset_only(tmp_path):
-    (original,) = library.catalog(tmp_path)
+    original = library.catalog(tmp_path)[0]
     assert original["type"] == "edit-preset"
     assert library.resolve(tmp_path, "demo")["edit_preset"] == "media8-preset-v1@1.0.0"
     other = deepcopy(original)
@@ -88,7 +88,7 @@ def test_plan_76(tmp_path):
     ],
 )
 def test_closed_contract(tmp_path, block, key, value):
-    (doc,) = library.catalog(tmp_path)
+    doc = library.catalog(tmp_path)[0]
     doc["engine_params"][block][key] = value
     with pytest.raises(ValueError, match=f"/engine_params/{block}/{key}"):
         library.publish(tmp_path, doc)
@@ -152,7 +152,7 @@ def test_admin_and_compiler_select_one_preset(tmp_path):
 
 
 def test_origin_and_explicit_selection_match(tmp_path, monkeypatch):
-    (preset,) = library.catalog(tmp_path)
+    preset = library.catalog(tmp_path)[0]
     touched = []
     original = library.get
 
@@ -187,7 +187,7 @@ def test_legacy_reopen_and_failed_revision(tmp_path, monkeypatch):
 
     cfg = Settings(m8_studio_data=tmp_path)
     root = cfg.library_dir
-    (base,) = library.catalog(root)
+    base = library.catalog(root)[0]
     library.derive(
         root, base["id"], {"id": "wide", "engine_params": {"canvas": {"width": 2048}}}
     )

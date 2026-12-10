@@ -60,9 +60,10 @@ def initialize(root):
     with LOCK:
         state = root / "editorial.json"
         if not state.exists():
-            for path in SEED.glob("*/*.json"):
-                publish(root, read(path))
             write(state, {"default_edit_preset_id": "media8-preset-v1", "audit": []})
+        for path in SEED.glob("*/*.json"):
+            if not (root / "edit-presets" / path.parent.name / path.name).exists():
+                publish(root, read(path))
         return read(state)
 
 
