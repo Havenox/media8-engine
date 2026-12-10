@@ -70,6 +70,13 @@ Catálogo conferido nas declarações de [REST](../src/media8_engine/api.py) e [
 | `POST` | `/v1/projects/{project_id}/render` | Renderiza a revisão, com QA quando solicitada. | API |
 | `POST` | `/v1/projects/{project_id}/qa` | Aplica QA técnica a um render. | API |
 
+
+### Inspeção do scheduler e do catálogo
+
+`GET /v1/scheduler` expõe `vram_budget_mb`, `vram_reserved_mb`, `webgl_extra_vram_mb`, `webgl_extra_ram_mb`, `webgl_timeout_sec` e `render_hf_effective`. Em produção, `SCHEDULER_VRAM_BUDGET_MB=9500` e `SCHEDULER_WEBGL_EXTRA_VRAM_MB=1500`. Um lease `webgl-heavy` reserva 3.500 MB de VRAM, contra 2.000 MB em `dom-2d`. O campo `active[].vram_mb` reporta a reserva por lease. O scheduler aplica a mesma admissão ao renderer Windows nativo, com captura Chromium em hardware.
+
+`GET /v1/library/skills` devolve versões individualmente em `skills[]`. O Starter Pack tem oito IDs com as versões `1.0.0` e `1.0.1`. Use `GET /v1/library/skills/{skill_id}/{version}` ou `m8_skills_read` para obter as instruções e o bridge exatos daquela versão. Um parâmetro `reference` lê o arquivo documental declarado no manifesto. [Estabilização pós-deploy](implementations/plano-008-estabilizacao-pos-deploy.md)
+
 ## MCP · 34 tools
 
 Transporte Streamable HTTP em `/mcp/`. Configure o Bearer da engine no cliente quando a chave estiver habilitada. Um `?` após o argumento indica valor opcional.

@@ -5,3 +5,4 @@
 - [010 - Evolução do `media8-engine` (Cortes 1/6 + Rotas LAN + 19 Tools MCP) e Criação do `media8-engine-client`](010-evolucao-media8-engine-e-client.md)
 - [Estudo de Caso 013 — Fluxo por Projeto, Brand Kits Vivos, `ResourceScheduler` & Lotes em Paralelo (`Plano 007`)](013-fluxo-projetos-brand-kit-vivo-e-scheduler-lote.md)
 - [Implantação do Plano 008](plano-008-implantacao.md)
+- [Estabilização pós-deploy do Plano 008](plano-008-estabilizacao-pos-deploy.md)

@@ -9,3 +9,4 @@
 | [Benchmarks do Plano 008](benchmarks/plano-008/README.md) | Validação Blue/Green, RustFS, WebGL e NVENC |
 | [Regras de desenvolvimento e deploy](../AGENTS.md) | Fluxo de contribuição e contratos operacionais |
 | [Inventário da migração](migracao-documental.md) | Destino dos documentos trazidos do Havenox-PC |
+| [Estabilização pós-deploy](implementations/plano-008-estabilizacao-pos-deploy.md) | Renderer Windows, reserva de VRAM e Starter Pack 1.0.1 |
