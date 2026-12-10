@@ -80,6 +80,7 @@ class SceneCompileRequest(BaseModel):
 
 
 class RenderRequest(BaseModel):
+    visual_qa_mode: Literal["review","autopilot"] = "review"
     quality: Literal["draft", "standard", "delivery", "high"] = "delivery"
     fps: float | None = Field(default=None, gt=0)
     gpu: bool = True

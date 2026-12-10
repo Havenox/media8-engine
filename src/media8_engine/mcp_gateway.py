@@ -21,6 +21,20 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
     mcp = MCPServer("media8-engine")
 
     @mcp.tool()
+    async def m8_visual_qa_artifacts(project_id:str,capture:bool=False) -> str:
+        """Consulta as evidências, ou gera a folha usando a fila do renderer."""
+        from . import visual_qa
+        if capture:
+            await visual_qa.capture_composition(settings,gpu_lock,project_id)
+        return json.dumps(visual_qa.report(settings,project_id),ensure_ascii=False)
+
+    @mcp.tool()
+    def m8_visual_qa_verdict(project_id:str, verdict:dict[str,Any]) -> str:
+        """Registra um parecer visual vinculado à revisão e ao hash."""
+        from . import visual_qa
+        return json.dumps(visual_qa.verdict(settings,project_id,verdict),ensure_ascii=False)
+
+    @mcp.tool()
     def m8_skills_list() -> str:
         """Lista metadados dos pacotes instalados."""
         from .skill_registry import listing
@@ -236,6 +250,8 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
                 morph_close_px=morph_close_px,
                 fill_holes_max_area=fill_holes_max_area,
             )
+            if res.get("status") == "mask_review_required":
+                return json.dumps(res,ensure_ascii=False)
             hf_cutouts = proj / "hf" / "assets" / "cutouts"
             hf_cutouts.mkdir(parents=True, exist_ok=True)
             import shutil
@@ -261,6 +277,7 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         output_name: str = "final.mp4",
         soundtrack_path: str | None = None,
         run_qa: bool = True,
+        visual_qa_mode: str = "review",
         async_job: bool = False,
         batch_id: str | None = None,
     ) -> str:
@@ -268,6 +285,8 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         proj = settings.projects_dir / project_id
 
         async def _work() -> dict[str, Any]:
+            from . import visual_qa
+            alerts=await visual_qa.gate(settings,project_id,visual_qa_mode)
             raw_out = proj / "renders" / f"raw_{output_name}"
             render_res = await clients.render_project_via_hf(
                 settings,
@@ -287,7 +306,7 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
             if run_qa:
                 async with gpu_lock.hold(owner="mcp", service="media8-qa", operation=f"portao:{project_id}"):
                     qa_res = qa_gate.run_portao_qa(settings, project_id, video_path=final_out)
-            return {"render": render_res, "final_mp4": str(final_out), "qa": qa_res}
+            return {"render": render_res, "final_mp4": str(final_out), "qa": qa_res,"visual_qa_alerts":alerts}
 
         if async_job and job_queue is not None:
             return json.dumps(

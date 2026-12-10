@@ -536,6 +536,8 @@ window.__timelines["main"] = tl;
     ):
         recipe.library.write(recipe_dir/name,data)
     recipe.save(recipe_dir, resolved)
+    from .visual_qa import checkpoints
+    recipe.library.write(recipe_dir/"visual-checkpoints.json",checkpoints(spec,events,total_dur,cues[0]["de"] if cues else None))
     return {
         "project_id": project_id,
         "edit_preset": resolved["edit_preset"],
@@ -547,6 +549,7 @@ window.__timelines["main"] = tl;
         "compiled_scenes": compiled_ids,
         "locked_scenes_preserved": locked_ids,
         "motion_instances": instances,
+        "visual_qa_alerts": ["Inspeção visual pendente nesta revisão"],
         "captions_count": len(cap_divs),
         "sfx_count": len(sfx_clips),
         "gsap_local": has_local_gsap,

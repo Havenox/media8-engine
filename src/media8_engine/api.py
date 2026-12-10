@@ -29,6 +29,7 @@ from media8_engine import (
     storage_manager,
     transfer,
     url_ingest,
+    visual_qa,
     wave_cutter,
 )
 from media8_engine.config import Settings, get_settings
@@ -617,6 +618,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     morph_close_px=req.morph_close_px,
                     fill_holes_max_area=req.fill_holes_max_area,
                 )
+                if res.get("status") == "mask_review_required":
+                    return res
                 hf_cutouts = proj / "hf" / "assets" / "cutouts"
                 hf_cutouts.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(out_file, hf_cutouts / out_name)
@@ -795,6 +798,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+    @app.get("/v1/projects/{project_id}/visual-qa/artifacts", dependencies=[Depends(require_api_key)])
+    def visual_artifacts(project_id: str):
+        _validate_id(project_id)
+        return visual_qa.report(cfg,project_id)
+
+    @app.get("/v1/projects/{project_id}/visual-qa/artifacts/{artifact_id}/{name}", dependencies=[Depends(require_api_key)])
+    def visual_file(project_id: str,artifact_id: str,name: str):
+        root=visual_qa.project(cfg,project_id)
+        record=visual_qa.state(root)["artifacts"].get(artifact_id,{})
+        entry=record.get("files",{}).get(name)
+        if not entry: raise HTTPException(404,"Evidência ausente")
+        return FileResponse(_resolve_within(root,entry["path"]),media_type="image/png")
+
+    @app.post("/v1/projects/{project_id}/visual-qa/verdict", dependencies=[Depends(require_api_key)])
+    def visual_verdict(project_id: str,body:dict):
+        try:
+            return visual_qa.verdict(cfg,project_id,body)
+        except (OSError,ValueError) as exc:
+            raise HTTPException(409,str(exc)) from exc
+
+    @app.post("/v1/projects/{project_id}/visual-qa/capture", dependencies=[Depends(require_api_key)])
+    async def visual_capture(project_id: str):
+        return await visual_qa.capture_composition(cfg,gpu_lock,project_id)
+
     @app.post("/v1/projects/{project_id}/render", dependencies=[Depends(require_api_key)])
     async def render_project(
         project_id: str,
@@ -807,6 +834,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         async def _work():
             raw_out = proj / "renders" / f"raw_{req.output_name}"
+            try:
+                visual_alerts=await visual_qa.gate(cfg,project_id,req.visual_qa_mode)
+            except ValueError as exc:
+                raise HTTPException(409,str(exc)) from exc
             render_res = await clients.render_project_via_hf(
                 cfg, gpu_lock, project_hf_dir=proj / "hf", output_mp4=raw_out, quality=req.quality, fps=req.fps, gpu=req.gpu
             )
@@ -820,7 +851,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if req.run_qa:
                 async with gpu_lock.hold(owner="http", service="media8-qa", operation=f"portao:{project_id}"):
                     qa_res = await asyncio.to_thread(qa_gate.run_portao_qa, cfg, project_id, video_path=final_out)
-            return {"render": render_res, "final_mp4": str(final_out), "qa": qa_res}
+            return {"render": render_res, "final_mp4": str(final_out), "qa": qa_res,"visual_qa_alerts":visual_alerts}
 
         return await _run_or_enqueue(async_job, batch_id, project_id, "render", _work)
 

@@ -190,6 +190,19 @@ async def cutout_via_bgremover(
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     headers = _headers(api_key=settings.bgr_api_key)
+    if project_id:
+        from . import visual_qa
+        root = visual_qa.project(settings, project_id)
+        key = f"{cache_key}-r{visual_qa.revision(root)}"
+        audit = visual_qa.state(root)
+        artifact = audit["artifacts"].get(key)
+        if not artifact:
+            artifact = await visual_qa.preview(settings,gpu_lock,root,clip_path,clip_cfg,headers,key)
+        decision = audit["verdicts"].get(key,{})
+        if decision.get("outcome") != "approved" or decision.get("sha256") != artifact["sha256"] or any(
+            not (root/f["path"]).is_file() or visual_qa.sha(root/f["path"]) != f["sha256"] for f in artifact["files"].values()
+        ):
+            return {"status":"mask_review_required","artifact":artifact,"previous_output":str(out_path) if out_path.is_file() else None}
     job_id: str | None = None
     async with gpu_lock.hold(owner="media8-engine", service="background-remover", operation=f"cutout:{clip_path.name}"):
         async with httpx.AsyncClient(timeout=900.0) as client:
