@@ -23,4 +23,9 @@
 - **GPU Lock (`gpu-lock`):** nunca concorrer na RTX 5070 (12 GB VRAM) entre `bgremover` (`:8765`), `whisperx` (`:8770`), `rea-video` (`:8785`), `hf-renderer` (`:9847`) e `qa-gate`.
 - **Storage S3 Agnóstico (`S3_*`):** usar apenas variáveis `S3_*` (`boto3` SigV4); mover e apagar origem **somente** após validação de contagem, tamanho e SHA-256 no destino.
 - **Padrão Ouro v2 (`scene-builder`):** preservar cenas marcadas `"locked": true` editadas no `hf-studio` (`:3010`).
-- **Governança `Havenox-PC`:** registrar alterações de infraestrutura/serviço em [`G:\DEV\Havenox-PC`](file:///G:/DEV/Havenox-PC/README.md) (`servicos/media8-engine.md`, `docs/00-save-state.md`, `docs/logs/action-log.md`).
+
+## 4. Documentação canônica
+
+A [documentação técnica da engine](docs/README.md), incluindo arquitetura, API e MCP, planos, estudos de caso, benchmarks e changelog, pertence a `G:\DEV\Media8\media8-engine\docs\`.
+
+Registre no [Havenox-PC](../../Havenox-PC/README.md) apenas a operação do host: portas, containers, volumes, variáveis de ambiente, backups, save-state e uma entrada resumida em `docs/logs/action-log.md`. Inclua um link para a revisão ou o documento canônico na engine.

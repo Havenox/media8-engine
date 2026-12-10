@@ -1,0 +1,5 @@
+# Planos
+
+- [Plano 004 — Evolução do `media8-engine` (Padrão Corte 1/6 + Rotas LAN) e Criação do `media8-engine-client`](004-evolucao-media8-engine-e-client.md)
+- [Plano 007 — Fluxo Projeto-Cêntrico em 2 Macro-Fases, Brand Kits Vivos & Resource Scheduler para Lotes](007-fluxo-projetos-brand-kit-vivo-e-scheduler-lote.md)
+- [Plano 008 — Perfis, skills e edição orientada por eventos no Media8](008-perfis-de-referencia-e-presets-de-edicao.md)

@@ -1,0 +1,11 @@
+# Documentação do Media8 Engine
+
+| Seção | Conteúdo |
+| --- | --- |
+| [Arquitetura](architecture.md) | Perfis, resolução da receita, execução e armazenamento |
+| [API e MCP](api-and-mcp.md) | Catálogo REST, autenticação e 34 tools MCP |
+| [Planos](plans/README.md) | Evolução técnica da engine, Planos 004, 007 e 008 |
+| [Implantações](implementations/README.md) | Estudos de caso 007, 009, 010 e 013 e comutação do Plano 008 |
+| [Benchmarks do Plano 008](benchmarks/plano-008/README.md) | Validação Blue/Green, RustFS, WebGL e NVENC |
+| [Regras de desenvolvimento e deploy](../AGENTS.md) | Fluxo de contribuição e contratos operacionais |
+| [Inventário da migração](migracao-documental.md) | Destino dos documentos trazidos do Havenox-PC |

@@ -1,13 +1,19 @@
-# `media8-engine` — Orquestrador Proprietário, Gateway MCP, `scene-builder` & `GPU Lock`
+# Media8 Engine
 
-Motor central da arquitetura **Media8 Studio (`Havenox-PC`)** em `C:\Users\Havenox\aplicacoes\media8-engine\`:
+O Media8 Engine coordena edição de vídeo, análise de referências, compilação HyperFrames, render, controle de qualidade e arquivamento. O Plano 008 introduziu três perfis versionados — `ref-profile`, `edit-preset` e `Brand-Kit` — e um Skill Registry. A revisão de produção `52686fc` publica 34 tools MCP, tem oito skills instaladas e usa `media8-preset-v1@1.0.0` como padrão.
 
-- **Porta:** `0.0.0.0:8780->8780/tcp` (`http://localhost:8780/docs` Swagger · `http://localhost:8780/mcp` Streamable HTTP MCP)
-- **Módulos internos:** `gpu-lock`, `wave-cutter` (NVENC + YuNet), `asset-curator` (`sha256` + B-roll slicer NVENC + Contact Sheet), `scene-builder` (3 camadas Padrão Ouro v2 + `brand-kit.json` + preserva `locked`), `qa-gate` (`-14 LUFS` + `portao.py` c/ **RapidOCR CUDA**), `storage-manager` (`HOT` em SSD + `WARM` / `COLD` / `PURGE_TOTAL` em **S3 agnóstico** via `boto3` com validação SHA-256 + `hydrate`) e `mcp-gateway`.
+| Onde começar | Conteúdo |
+| --- | --- |
+| [Documentação](docs/README.md) | Planos, implantações e relatórios de benchmark |
+| [Arquitetura](docs/architecture.md) | Resolução editorial, composição, GPU e armazenamento |
+| [REST e MCP](docs/api-and-mcp.md) | Rotas, autenticação e catálogo de tools |
+| [Desenvolvimento e deploy](AGENTS.md) | Contratos operacionais e regras de atualização |
 
-## Operação & Testes
+### Desenvolvimento local
+
 ```powershell
-docker compose up -d --build
-docker exec media8-engine pytest -v
-curl.exe -fsS http://localhost:8780/health
+python -m pip install -e ".[dev]"
+python -m pytest -v
 ```
+
+O serviço oferece Swagger em [localhost:8780/docs](http://localhost:8780/docs), saúde em [localhost:8780/health](http://localhost:8780/health) e MCP Streamable HTTP em [localhost:8780/mcp/](http://localhost:8780/mcp/).

@@ -1,0 +1,112 @@
+# API REST e gateway MCP
+
+Catálogo conferido nas declarações de [REST](../src/media8_engine/api.py) e [MCP](../src/media8_engine/mcp_gateway.py). O Swagger da instância mostra parâmetros, corpos e respostas dos modelos atuais. [Swagger local](http://localhost:8780/docs)
+
+`GET /health` é a rota pública de saúde. Quando `API_KEY` está configurada, as rotas `/v1/` exigem `X-API-Key` ou `Authorization: Bearer …`. As rotas administrativas também exigem `X-Admin-Key`. Forneça as chaves pelo ambiente do cliente.
+
+## REST · 61 rotas
+
+| Método | Caminho | Operação | Acesso |
+| --- | --- | --- | --- |
+| `GET` | `/v1/library/edit-presets` | Lista os presets e a entrada padrão. | API |
+| `POST` | `/v1/library/edit-presets` | Publica um edit-preset completo. | API |
+| `GET` | `/v1/library/edit-presets/{preset_id}` | Lê a versão solicitada ou resolve a versão atual. | API |
+| `GET` | `/v1/library/edit-presets/{preset_id}/{version}` | Lê a versão solicitada ou resolve a versão atual. | API |
+| `POST` | `/v1/library/edit-presets/{parent}/derive` | Cria uma publicação derivada e retorna o diff. | API |
+| `GET` | `/v1/admin/default-edit-preset` | Lê o registro de fallback. | Admin |
+| `PUT` | `/v1/admin/default-edit-preset` | Altera a seleção padrão da biblioteca. | Admin |
+| `GET` | `/v1/satellites` | Consulta o estado dos satélites. | API |
+| `GET` | `/v1/gpu-lock` | Consulta leases, pools e limites do scheduler. | API |
+| `GET` | `/v1/scheduler` | Consulta leases, pools e limites do scheduler. | API |
+| `GET` | `/v1/jobs` | Lista jobs com filtros de estado, projeto e lote. | API |
+| `GET` | `/v1/jobs/{job_id}` | Lê o estado e o resultado de um job. | API |
+| `GET` | `/v1/batches/{batch_id}` | Lê o resumo de um lote. | API |
+| `POST` | `/v1/jobs/{job_id}/cancel` | Solicita cancelamento. | API |
+| `POST` | `/v1/gpu-lock/acquire` | Adquire lease de GPU. | API |
+| `POST` | `/v1/gpu-lock/release` | Libera lease de GPU. | API |
+| `GET` | `/v1/projects` | Lista projetos nos tiers disponíveis. | API |
+| `POST` | `/v1/projects/{project_id}/init` | Inicializa um projeto no SSD. | API |
+| `GET` | `/v1/projects/{project_id}/storage` | Lê tier, estatísticas e manifesto. | API |
+| `POST` | `/v1/projects/{project_id}/storage/transition` | Executa transição explícita de tier. | API |
+| `GET` | `/v1/projects/{project_id}/storage/hydrate-check` | Confere entradas para hidratação pelo manifesto. | API |
+| `POST` | `/v1/projects/{project_id}/storage/purge-total` | Remove o projeto em todos os tiers mediante confirmação de slug. | API |
+| `POST` | `/v1/projects/{project_id}/upload` | Envia arquivo multipart para o workspace. | API |
+| `POST` | `/v1/projects/{project_id}/upload-raw` | Envia arquivo como corpo binário. | API |
+| `GET` | `/v1/projects/{project_id}/files` | Lista arquivos por escopo. | API |
+| `GET` | `/v1/projects/{project_id}/download` | Baixa um arquivo pelo caminho relativo. | API |
+| `GET` | `/v1/projects/{project_id}/renders/{filename}` | Entrega um arquivo de render. | API |
+| `POST` | `/v1/projects/{project_id}/noise-check` | Mede ruído nas fontes. | API |
+| `POST` | `/v1/projects/{project_id}/wave-cut` | Processa cortes na onda e prepara vídeo. | API |
+| `POST` | `/v1/projects/{project_id}/transcribe` | Transcreve e alinha palavras pelo WhisperX. | API |
+| `GET` | `/v1/projects/{project_id}/words` | Entrega palavras, timestamps e cortes. | API |
+| `POST` | `/v1/projects/{project_id}/word-timing` | Ajusta timestamps à forma de onda. | API |
+| `POST` | `/v1/projects/{project_id}/assets/index` | Indexa os assets por SHA-256. | API |
+| `POST` | `/v1/projects/{project_id}/assets/contact-sheet` | Gera a folha de contato. | API |
+| `GET` | `/v1/projects/{project_id}/assets/contact-sheet.jpg` | Entrega a folha de contato pronta. | API |
+| `POST` | `/v1/projects/{project_id}/assets/slice-broll` | Extrai um trecho para B-roll. | API |
+| `POST` | `/v1/projects/{project_id}/cutout` | Extrai e envia o trecho para recorte de fundo. | API |
+| `POST` | `/v1/ingest-url` | Inspeciona ou importa mídia pelo downloader. | API |
+| `POST` | `/v1/rea/analyze` | Analisa ou reaproveita a referência no REA-Video conforme a compatibilidade. | API |
+| `POST` | `/v1/admin/skills/install` | Instala um pacote de skill versionado. | Admin |
+| `GET` | `/v1/library/skills` | Lista pacotes instalados. | API |
+| `GET` | `/v1/library/skills/{skill_id}/{version}` | Lê instruções ou referência de uma versão. | API |
+| `GET` | `/v1/library/ref-profiles` | Lista revisões, com filtros de publicação ou SHA. | API |
+| `GET` | `/v1/library/ref-profiles/{profile_id}/{revision}` | Lê o índice de uma revisão. | API |
+| `GET` | `/v1/library/ref-profiles/{profile_id}/{revision}/breakdown` | Entrega o breakdown completo. | API |
+| `GET` | `/v1/library/ref-profiles/{profile_id}/{revision}/files/{rel_path:path}` | Entrega um artefato autorizado da revisão. | API |
+| `GET` | `/v1/library/ref-profiles/{profile_id}/{revision}/evidence` | Lê evidência por JSON Pointer. | API |
+| `GET` | `/v1/library/brand-kits` | Lista kits da biblioteca. | API |
+| `POST` | `/v1/library/brand-kits` | Publica um kit. | API |
+| `GET` | `/v1/library/brand-kits/{kit_id}` | Lê um kit pelo ID. | API |
+| `PATCH` | `/v1/library/brand-kits/{kit_id}` | Evolui um kit. | API |
+| `GET` | `/v1/projects/{project_id}/feedback` | Lê o histórico de rodadas. | API |
+| `POST` | `/v1/projects/{project_id}/feedback` | Registra feedback e aplica a ação pedida. | API |
+| `GET` | `/v1/library/sfx` | Lista efeitos sonoros e trilhas suportados. | API |
+| `POST` | `/v1/projects/{project_id}/scene-compile` | Compila a receita em uma composição HyperFrames. | API |
+| `GET` | `/v1/projects/{project_id}/visual-qa/artifacts` | Lista artefatos de QA visual. | API |
+| `GET` | `/v1/projects/{project_id}/visual-qa/artifacts/{artifact_id}/{name}` | Entrega um artefato visual. | API |
+| `POST` | `/v1/projects/{project_id}/visual-qa/verdict` | Registra veredito visual vinculado à revisão. | API |
+| `POST` | `/v1/projects/{project_id}/visual-qa/capture` | Gera evidência visual no renderer. | API |
+| `POST` | `/v1/projects/{project_id}/render` | Renderiza a revisão, com QA quando solicitada. | API |
+| `POST` | `/v1/projects/{project_id}/qa` | Aplica QA técnica a um render. | API |
+
+## MCP · 34 tools
+
+Transporte Streamable HTTP em `/mcp/`. Configure o Bearer da engine no cliente quando a chave estiver habilitada. Um `?` após o argumento indica valor opcional.
+
+| Tool | Argumentos | Operação |
+| --- | --- | --- |
+| `m8_visual_qa_artifacts` | `project_id, capture?` | Consulta as evidências, ou gera a folha usando a fila do renderer. |
+| `m8_visual_qa_verdict` | `project_id, verdict` | Registra um parecer visual vinculado à revisão e ao hash. |
+| `m8_skills_list` | — | Lista metadados dos pacotes instalados. |
+| `m8_skills_read` | `skill_id, version, reference?` | Lê instruções, bridge ou uma referência declarada pelo pacote. |
+| `m8_ref_profiles_list` | `platform?, stable_id?, sha256?` | Consulta análises de referência publicadas por plataforma e ID ou por SHA-256. |
+| `m8_ref_profile_read` | `profile_id, revision, pointer?` | Lê o índice ou um trecho por JSON Pointer. O ponteiro vazio devolve o breakdown completo. |
+| `m8_edit_presets_list` | — | Lista os edit-presets e identifica a seleção padrão da biblioteca. |
+| `m8_edit_preset_read` | `preset_id` | Lê um edit-preset por ID ou ID@versão. |
+| `m8_edit_preset_save` | `document, parent?` | Publica o registro completo ou deriva uma nova publicação a partir de parent. |
+| `m8_health_and_gpu_status` | — | Retorna saúde da RTX 5070, GPU Lock atual e status dos serviços satélites (:8765, :8770, :8785, :3010, :9847). |
+| `m8_projects_list` | — | Lista todos os projetos (HOT em SSD local + WARM/COLD em S3 ou local) com tamanhos e URL do hf-studio. |
+| `m8_project_inspect` | `project_id` | Retorna o estado de armazenamento, manifestos e URL no Studio de um projeto específico. |
+| `m8_noise_check` | `project_id, target_rel?` | Mede ruído de fundo (SNR dB), saturação e eco nas fontes em inbox/ ou caminho relativo do projeto. |
+| `m8_transcribe_project` | `project_id, source_rel?, language?, diarize?, align_wave?` | Transcreve e alinha palavra-a-palavra no WhisperX GPU (:8770) e opcionalmente mede o início real na onda. |
+| `m8_wave_cut_and_grade` | `project_id, edl_manual, grade?, limiar?` | Executa corte na onda (<0,25s), render NVENC (-g 12), color grading e detecção facial YuNet. |
+| `m8_rea_analyze_reference` | `server_path?, project_id?, rel_path?, lang?` | Executa engenharia reversa de um vídeo de referência no rea-video (:8785) via server_path ou project_id+rel_path. |
+| `m8_assets_contact_sheet` | `project_id` | Indexa inbox/ por sha256 e gera contact_sheet.jpg compacta para decisão semântica do agente. |
+| `m8_assets_slice_broll` | `project_id, source_rel, start, duration, output_name` | Extrai B-roll contínuo em h264_nvenc para derived/brolls/ e hf/assets/stock/. |
+| `m8_cutout_25d` | `project_id, start, duration, output_name, source_rel?, mode?, prompts?, exclude_prompts?, feather_px?, morph_close_px?, fill_holes_max_area?` | Fatia janela exata do vídeo e envia ao background-remover (:8765) com a seleção de máscara da receita. |
+| `m8_scene_compile_hyperframes` | `project_id, spec, force_unlocked_only?` | Compila cenas HTML/GSAP em 3 camadas (edit-preset + Brand-Kit + overrides) preservando cenas locked. |
+| `m8_render_and_qa` | `project_id, quality?, output_name?, soundtrack_path?, run_qa?, visual_qa_mode?, async_job?, batch_id?` | Renderiza no hf-renderer GPU (:9847), aplica mixagem (-14 LUFS) opcional e valida via qa-gate. Com async_job=True retorna job_id imediato. |
+| `m8_storage_transition` | `project_id, target_tier, keep_renders_in_cold?` | Move explicitamente o projeto entre HOT, WARM (purga inbox/) e COLD (mantém só recipe/). |
+| `m8_storage_hydrate_check` | `project_id` | Verifica manifesto sha256 para reidratar um projeto COLD/WARM de volta para HOT. |
+| `m8_purge_total` | `project_id, confirm, confirm_slug` | Apaga 100% do projeto. Requer confirm=True e confirm_slug == project_id. |
+| `m8_project_files` | `project_id, scope?` | Lista arquivos e links de download de um projeto HOT (inbox, derived, recipe, hf, renders). |
+| `m8_project_words` | `project_id, start?, end?, source?` | Retorna palavras com timestamps (onda ou whisperx) e pontos de corte do projeto. |
+| `m8_brand_kits_list` | — | Lista os Brand Kits disponíveis em library/brand-kits/ com cores e herança. |
+| `m8_sfx_types_list` | — | Lista os 21 tipos de SFX suportados por plano_sfx e trilhas musicais disponíveis. |
+| `m8_ingest_url` | `url, intent?, project_id?, target_name?, subdir?, overwrite?, lang?, max_height?, prepare_broll?` | Baixa ou inspeciona vídeo via m8-media-downloader (zero lixo em tmpfs) conforme intent: inspect, rea_analyze, save_inbox, save_reference ou save_asset. Para retorno binário ao PC local use CLI m8 ingest-url --intent return. |
+| `m8_brand_kit_save` | `kit_id, name?, version?, identity_tokens?, editorial_defaults?, inherits?, colors?, fonts?, rules?, grade_preset?, editorial_directives?, avoid_rules?, reference_sources?, source_project?, reason?, overwrite?` | Cria e persiste um novo Brand Kit reutilizável em library/brand-kits/ com versionamento. |
+| `m8_brand_kit_evolve` | `kit_id, reason, identity_tokens?, editorial_defaults?, colors?, fonts?, rules?, add_editorial_directives?, add_avoid_rules?, source_project?` | Evolui incrementalmente um Brand Kit existente com preferências aprendidas, incrementando versão e changelog. |
+| `m8_project_feedback_log` | `project_id, note?, scope?, rule_patch?, add_editorial_directives?, add_avoid_rules?, apply_override?, promote_to_brand_kit?` | Registra ajuste da rodada em feedback_log.jsonl (aplicando override e/ou promovendo ao Brand Kit) ou consulta histórico quando note for omitido. |
+| `m8_job_status` | `job_id` | Consulta o status e resultado de um job assíncrono enfileirado via ?async_job=true. |
+| `m8_batch_status` | `batch_id` | Consulta resumo consolidado de um lote (`batch_id`) com totais e itens individuais. |
