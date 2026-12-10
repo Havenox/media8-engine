@@ -76,6 +76,7 @@ class ResourceScheduler(GpuLockManager):
         max_heavy_streak: int = 5,
         hf_vram_mb: int | None = None,
         hf_ram_mb: int | None = None,
+        webgl_extra_vram_mb: int = 1500,
         webgl_extra_ram_mb: int = 2048,
         webgl_timeout_sec: int = 3600,
     ) -> None:
@@ -91,8 +92,9 @@ class ResourceScheduler(GpuLockManager):
                 int(hf_vram_mb if hf_vram_mb is not None else def_vram),
                 int(hf_ram_mb if hf_ram_mb is not None else def_ram),
             )
-        if webgl_extra_ram_mb < 0 or webgl_timeout_sec <= 0:
+        if webgl_extra_vram_mb < 0 or webgl_extra_ram_mb < 0 or webgl_timeout_sec <= 0:
             raise ValueError("Reserva ou timeout de WebGL inválido")
+        self.webgl_extra_vram_mb = webgl_extra_vram_mb
         self.webgl_extra_ram_mb = webgl_extra_ram_mb
         self.webgl_timeout_sec = webgl_timeout_sec
         self.pool_limits: dict[str, int] = {
@@ -207,6 +209,7 @@ class ResourceScheduler(GpuLockManager):
         if render_profile not in (None,"dom-2d","webgl-light","webgl-heavy") or (render_profile and pool != "render_hf"):
             raise ValueError("Perfil de render inválido")
         if render_profile == "webgl-heavy":
+            vram_mb += self.webgl_extra_vram_mb
             ram_mb += self.webgl_extra_ram_mb
             ttl = max(ttl, self.webgl_timeout_sec)
         if ram_mb > self.ram_budget_mb or vram_mb > self.vram_budget_mb:
@@ -327,6 +330,7 @@ class ResourceScheduler(GpuLockManager):
                 "pool_limits": dict(self.pool_limits),
                 "render_hf_effective": 1 if any(x.render_profile == "webgl-heavy" for x in [*self._active_leases.values(), *self._waiters]) else self.pool_limits["render_hf"],
                 "render_hf_reason": "webgl-heavy" if any(x.render_profile=="webgl-heavy" for x in [*self._active_leases.values(),*self._waiters]) else "configured",
+                "webgl_extra_vram_mb": self.webgl_extra_vram_mb,
                 "webgl_extra_ram_mb": self.webgl_extra_ram_mb,
                 "webgl_timeout_sec": self.webgl_timeout_sec,
                 "queue": [asdict(w) for w in self._waiters],

@@ -97,6 +97,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         max_heavy_streak=cfg.scheduler_max_heavy_streak,
         hf_vram_mb=cfg.scheduler_hf_vram_mb,
         hf_ram_mb=cfg.scheduler_hf_ram_mb,
+        webgl_extra_vram_mb=cfg.scheduler_webgl_extra_vram_mb,
         webgl_extra_ram_mb=cfg.scheduler_webgl_extra_ram_mb,
         webgl_timeout_sec=cfg.scheduler_webgl_timeout_sec,
     )

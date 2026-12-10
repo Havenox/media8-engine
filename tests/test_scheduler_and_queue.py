@@ -12,6 +12,58 @@ from media8_engine.config import Settings
 from media8_engine.scheduler import ResourceScheduler
 
 
+def test_webgl_vram_reservation_only_applies_to_heavy_profile(tmp_path: Path) -> None:
+    scheduler = ResourceScheduler(tmp_path)
+
+    async def run() -> None:
+        for profile, expected in (("dom-2d", 2000), ("webgl-light", 2000), ("webgl-heavy", 3500)):
+            async with scheduler.hold("test", "hf-renderer", profile, render_profile=profile) as lease:
+                assert lease.vram_mb == expected
+                assert (await scheduler.status())["vram_reserved_mb"] == expected
+
+    asyncio.run(run())
+
+
+def test_webgl_and_whisperx_obey_total_vram_budget(tmp_path: Path) -> None:
+    scheduler = ResourceScheduler(tmp_path, vram_budget_mb=9500, max_nvenc_fast=4)
+
+    async def run() -> None:
+        async with (
+            scheduler.hold("test", "whisperx", "transcription"),
+            scheduler.hold("test", "hf-renderer", "heavy", render_profile="webgl-heavy"),
+            scheduler.hold("test", "nvenc-fast", "encode-1"),
+            scheduler.hold("test", "nvenc-fast", "encode-2"),
+            scheduler.hold("test", "nvenc-fast", "encode-3"),
+        ):
+            assert (await scheduler.status())["vram_reserved_mb"] == 9500
+            with pytest.raises(TimeoutError):
+                await scheduler.acquire("test", "nvenc-fast", "over-budget", timeout_sec=0.01)
+        assert (await scheduler.status())["vram_reserved_mb"] == 0
+
+    asyncio.run(run())
+
+
+def test_scheduler_api_exposes_vram_settings_from_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SCHEDULER_VRAM_BUDGET_MB", "9500")
+    monkeypatch.setenv("SCHEDULER_WEBGL_EXTRA_VRAM_MB", "1500")
+    settings = Settings(
+        m8_studio_data=tmp_path / "studio",
+        jobs_dir=tmp_path / "jobs",
+        state_dir=tmp_path / "state",
+        api_key="",
+    )
+    with TestClient(create_app(settings)) as client:
+        response = client.get("/v1/scheduler")
+        assert response.status_code == 200
+        status = response.json()
+        assert status["vram_budget_mb"] == 9500
+        assert status["webgl_extra_vram_mb"] == 1500
+        assert status["webgl_extra_ram_mb"] == 2048
+        assert status["webgl_timeout_sec"] == 3600
+
+
 def test_scheduler_allows_parallel_light_and_nvenc_but_serializes_heavy(tmp_path: Path) -> None:
     sched = ResourceScheduler(
         tmp_path / "state",

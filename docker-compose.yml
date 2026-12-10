@@ -21,6 +21,8 @@ services:
       - STATE_DIR=/data/state
       - M8_STUDIO_DATA=/data/m8studio
       - INGEST_TMP_DIR=/tmp/m8-ingest
+      - SCHEDULER_VRAM_BUDGET_MB=${SCHEDULER_VRAM_BUDGET_MB:-10500}
+      - SCHEDULER_WEBGL_EXTRA_VRAM_MB=${SCHEDULER_WEBGL_EXTRA_VRAM_MB:-1500}
     volumes:
       - ./src:/app/src:ro
       - ./tests:/app/tests:ro
