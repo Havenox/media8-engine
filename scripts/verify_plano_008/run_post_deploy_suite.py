@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from maintenance import http
+from maintenance import http, validate_report_path
 
 
 def main():
@@ -38,32 +38,23 @@ def main():
         return
     if not (args.studio_dir and args.client_dir and args.reports_dir):
         p.error("Informe --studio-dir, --client-dir e --reports-dir")
+    validate_report_path(args.studio_dir, args.reports_dir)
     assert http(args, "/health")["status"] == "ok"
     presets = http(args, "/v1/library/edit-presets")
     assert any(
         d["id"] == "media8-preset-v1" and d["type"] == "edit-preset"
         for d in presets["edit_presets"]
     )
-    # Evitar a leitura/escrita do mount de projetos durante a regressão do container.
+    # Sobrescrever os caminhos antes de importar a app, inclusive quando pytest falhar.
+    isolated_pytest = """set -eu
+sandbox=$(mktemp -d /tmp/_m8_plano008_XXXXXX)
+trap 'rm -rf -- "$sandbox"' EXIT
+export M8_STUDIO_DATA="$sandbox/studio" JOBS_DIR="$sandbox/jobs" STATE_DIR="$sandbox/state"
+export INGEST_TMP_DIR="$sandbox/ingest" STORAGE_BACKEND=local-ssd
+pytest -v -p no:cacheprovider --basetemp "$sandbox/pytest"
+"""
     subprocess.run(
-        [
-            "docker",
-            "exec",
-            "-e",
-            "M8_STUDIO_DATA=/tmp/m8-verify-studio",
-            "-e",
-            "JOBS_DIR=/tmp/m8-verify-jobs",
-            "-e",
-            "STATE_DIR=/tmp/m8-verify-state",
-            "-e",
-            "STORAGE_BACKEND=local-ssd",
-            "media8-engine",
-            "pytest",
-            "-v",
-            "-p",
-            "no:cacheprovider",
-        ],
-        check=True,
+        ["docker", "exec", "media8-engine", "sh", "-c", isolated_pytest], check=True
     )
     args.reports_dir.mkdir(parents=True, exist_ok=True)
     for script in scripts:

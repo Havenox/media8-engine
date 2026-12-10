@@ -4,6 +4,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from . import edit_presets as library
+from .gsap_asset import localize_legacy
 
 
 def fingerprint(project):
@@ -72,4 +73,4 @@ def preserve_output(project: Path, record):
         if sha256(data).hexdigest() != digest:
             raise ValueError("Hash inválido na composição legada: " + relative)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(data)
+        dest.write_bytes(localize_legacy(data) if relative == "index.html" else data)

@@ -411,7 +411,7 @@ async def install(cfg, scheduler, source, *, render=None):
             for example in doc["examples"]:
                 cfg.projects_dir.mkdir(parents=True, exist_ok=True)
                 with tempfile.TemporaryDirectory(
-                    prefix="skill-test-", dir=cfg.projects_dir
+                    prefix="_m8_plano008_skill_", dir=cfg.projects_dir
                 ) as project:
                     work = Path(project)
                     hf = work / "hf"

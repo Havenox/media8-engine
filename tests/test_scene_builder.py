@@ -415,5 +415,9 @@ def test_sync_shared_assets_copies_fonts_icons_and_local_gsap(tmp_path: Path) ->
     hf = cfg.projects_dir / "assets_demo" / "hf"
     assert (hf / "assets" / "fontes" / "Poppins-Bold.ttf").is_file()
     assert (hf / "assets" / "icones" / "zap.svg").is_file()
-    assert (hf / "assets" / "gsap.min.js").is_file()
+    from media8_engine import gsap_asset
+    copied = hf / "assets" / "gsap.min.js"
+    assert not copied.is_symlink()
+    assert copied.read_bytes() == gsap_asset.bundled_bytes()
+    assert not copied.samefile(gsap_asset.SOURCE)
     assert '<script src="assets/gsap.min.js"></script>' in (hf / "index.html").read_text(encoding="utf-8")

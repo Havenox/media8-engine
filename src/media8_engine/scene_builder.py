@@ -10,7 +10,7 @@ from html import escape
 from pathlib import Path
 from typing import Any
 
-from . import recipe
+from . import gsap_asset, recipe
 from media8_engine.brand_kits import (
     DEFAULTS_PADRAO_OURO_V2,
     deep_merge as _deep_merge,
@@ -82,7 +82,7 @@ def validate_spec(spec: dict[str, Any], rules: dict[str, Any]) -> list[str]:
     return errors
 
 
-def _sync_shared_assets(settings: Settings, hf_dir: Path) -> bool:
+def _sync_shared_assets(settings: Settings, hf_dir: Path, gsap: bytes) -> None:
     """Sincroniza fontes, ícones SVG e gsap.min.js para hf/assets/ (offline-first)."""
     dst_fonts = hf_dir / "assets" / "fontes"
     dst_fonts.mkdir(parents=True, exist_ok=True)
@@ -103,11 +103,7 @@ def _sync_shared_assets(settings: Settings, hf_dir: Path) -> bool:
                 if not dst.exists():
                     shutil.copy2(f, dst)
 
-    local_gsap = settings.library_dir / "vendor" / "gsap.min.js"
-    dst_gsap = hf_dir / "assets" / "gsap.min.js"
-    if local_gsap.is_file() and not dst_gsap.exists():
-        shutil.copy2(local_gsap, dst_gsap)
-    return dst_gsap.is_file()
+    gsap_asset.install(hf_dir, gsap)
 
 
 def _probe_duration(path: Path) -> float:
@@ -187,6 +183,7 @@ def _compile(
 ) -> dict[str, Any]:
     if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", project_id):
         raise ValueError("project_id inválido")
+    gsap = gsap_asset.bundled_bytes()
     proj = settings.projects_dir / project_id
     hf_dir = proj / "hf"
     cenas_dir = hf_dir / "compositions" / "cenas"
@@ -361,7 +358,7 @@ def _compile(
 
     # A partir daqui todas as validações passaram: materializa diretórios e arquivos
     cenas_dir.mkdir(parents=True, exist_ok=True)
-    has_local_gsap = _sync_shared_assets(settings, hf_dir)
+    _sync_shared_assets(settings, hf_dir, gsap)
 
     recipe_dir = proj / "recipe"
     recipe_dir.mkdir(parents=True, exist_ok=True)
@@ -454,7 +451,7 @@ def _compile(
         + json.dumps(cenas_js, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
         + ";</script>\n"
     )
-    gsap_src = "assets/gsap.min.js" if has_local_gsap else "https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js"
+    gsap_src = gsap_asset.RELATIVE_URL
     title = escape(spec.get("title") or project_id)
     bg_css = f"background-color:{colors.get('bg_paper', '#FEF9F3')};"
     caption = effective.get("caption", {})
@@ -552,7 +549,7 @@ window.__timelines["main"] = tl;
         "visual_qa_alerts": ["Inspeção visual pendente nesta revisão"],
         "captions_count": len(cap_divs),
         "sfx_count": len(sfx_clips),
-        "gsap_local": has_local_gsap,
+        "gsap_local": True,
         "warnings": _collect_asset_warnings(hf_dir, spec, bool(face_segments)),
         "studio_url": f"{settings.hf_studio_url.rstrip('/')}/#project/{project_id}",
     }

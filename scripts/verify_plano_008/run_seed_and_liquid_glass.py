@@ -4,8 +4,8 @@ import os
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
-from maintenance import parser, http, create_fixture, render, emit
+
+from maintenance import create_fixture, emit, ephemeral_projects, http, parser, render
 
 
 def frame(path):
@@ -37,6 +37,11 @@ def main():
     args = parser("glass")
     if args.dry_run:
         return
+    with ephemeral_projects(args):
+        run(args)
+
+
+def run(args):
     manifest = args.client_dir / "skill-packages/library-seed.json"
     expected = {
         p["id"] for p in json.loads(manifest.read_text(encoding="utf-8"))["packages"]
@@ -91,7 +96,9 @@ def main():
     if difference < 0.5:
         raise ValueError("Refração indistinguível nas bordas")
     runtime = folder / "hf/assets/skills/apple-liquid-glass/1.0.0/liquid-glass.js"
+    gsap = folder / "hf/assets/gsap.min.js"
     before = hashlib.sha256(runtime.read_bytes()).hexdigest()
+    gsap_hash = hashlib.sha256(gsap.read_bytes()).hexdigest()
     for tier in ("WARM", "HOT"):
         http(
             args,
@@ -103,6 +110,8 @@ def main():
         or hashlib.sha256(runtime.read_bytes()).hexdigest() != before
     ):
         raise ValueError("Runtime não sobreviveu à restauração")
+    if gsap.is_symlink() or hashlib.sha256(gsap.read_bytes()).hexdigest() != gsap_hash:
+        raise ValueError("GSAP local alterado na restauração do RustFS")
     render(args, project, "restored.mp4")
     emit(
         args,
@@ -111,6 +120,7 @@ def main():
             "difference": difference,
             "seed_snapshot": snapshot,
             "runtime_hash": before,
+            "gsap_sha256": gsap_hash,
             "renders": rendered,
             "seed": runs,
         },

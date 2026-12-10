@@ -1,9 +1,9 @@
-import json
 import math
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
-from maintenance import parser, http, create_fixture, render, emit
+
+from maintenance import create_fixture, emit, ephemeral_projects, http, parser, render
 
 
 def memory(container):
@@ -15,7 +15,12 @@ def main():
     args = parser("benchmark")
     if args.dry_run:
         return
-    project, folder, _, snapshot = create_fixture(args, "threejs-scene-motion")
+    with ephemeral_projects(args):
+        run(args)
+
+
+def run(args):
+    project, _, _, snapshot = create_fixture(args, "threejs-scene-motion")
     light, _, _, _ = create_fixture(args, "apple-liquid-glass")
     initial = http(args, "/v1/scheduler")
     if initial["active"]:
@@ -73,23 +78,7 @@ def main():
     if final["render_hf_effective"] != initial["pool_limits"]["render_hf"]:
         raise RuntimeError("Teto não restaurado")
 
-    def worst_capture(obj):
-        if isinstance(obj, dict):
-            for key, value in obj.items():
-                if key.lower() in {
-                    "capturemaxms",
-                    "maxcapturems",
-                    "worstcapturems",
-                    "capturep100ms",
-                } and isinstance(value, (int, float)):
-                    yield value
-                yield from worst_capture(value)
-        elif isinstance(obj, list):
-            for item in obj:
-                yield from worst_capture(item)
-
-    for r in rounds:
-        r["worst_capture_ms"] = max(worst_capture(r["result"]), default=None)
+    latency = capture_latency(rounds)
     report = {
         "project": project,
         "chromium": chromium,
@@ -99,6 +88,7 @@ def main():
         "duration_s": 1,
         "warmup": warmup,
         "rounds": rounds,
+        "capture_latency": latency,
         "recommended_extra_ram_mb": math.ceil(
             max(r["peak_ram_mb"] - r["initial_ram_mb"] for r in rounds) * 1.25
         ),
@@ -107,10 +97,48 @@ def main():
         "restored_limit": final["render_hf_effective"],
     }
     emit(args, report)
-    if any(r["worst_capture_ms"] is None for r in rounds):
-        raise RuntimeError(
-            "O renderer deve expor a pior latência de captura no relatório perf para concluir a calibração"
-        )
+    if latency["missing_rounds"]:
+        raise RuntimeError("Rodadas sem captureAvgMs ou captureMaxMs no payload perf")
+
+
+def capture_latency(rounds):
+    averages, peaks, missing = [], [], []
+    aliases = {"capturemaxms", "maxcapturems", "worstcapturems", "capturep100ms"}
+
+    def values(obj, keys):
+        if isinstance(obj, dict):
+            for key, value in obj.items():
+                if (
+                    key.lower() in keys
+                    and type(value) in (int, float)
+                    and math.isfinite(value)
+                    and value >= 0
+                ):
+                    yield value
+                yield from values(value, keys)
+        elif isinstance(obj, list):
+            for item in obj:
+                yield from values(item, keys)
+
+    for number, row in enumerate(rounds, 1):
+        perf = row["result"]["render"].get("perf")
+        avg = max(values(perf, {"captureavgms"}), default=None)
+        peak = max(values(perf, aliases), default=None)
+        row.update(capture_avg_ms=avg, capture_max_ms=peak)
+        if avg is not None:
+            averages.append(avg)
+        if peak is not None:
+            peaks.append(peak)
+        if avg is None and peak is None:
+            missing.append(number)
+    return {
+        "worst_observed_average_ms": max(averages, default=None),
+        "worst_reported_max_ms": max(peaks, default=None),
+        "average_rounds": len(averages),
+        "max_rounds": len(peaks),
+        "missing_rounds": missing,
+        "interpretation": "A pior média é o maior captureAvgMs entre as rodadas. O pico considera apenas rodadas que informaram um máximo.",
+    }
 
 
 if __name__ == "__main__":

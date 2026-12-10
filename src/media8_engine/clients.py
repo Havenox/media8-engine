@@ -268,6 +268,9 @@ async def render_project_via_hf(
     render_profile: str | None = None,
 ) -> dict[str, Any]:
     """Dispara render direto no hf-renderer (:9847) sob GPU Lock e salva em output_mp4 via streaming."""
+    from .gsap_asset import validate_render
+
+    validate_render(project_hf_dir)
     try:
         project_dir_arg = project_hf_dir.resolve().relative_to(settings.projects_dir.resolve()).as_posix()
     except ValueError:
