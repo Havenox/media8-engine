@@ -21,7 +21,8 @@ Catálogo conferido nas declarações de [REST](../src/media8_engine/api.py) e [
 | `GET` | `/v1/jobs` | Lista jobs com filtros de estado, projeto e lote. | API |
 | `GET` | `/v1/jobs/{job_id}` | Lê o estado e o resultado de um job. | API |
 | `GET` | `/v1/batches/{batch_id}` | Lê o resumo de um lote. | API |
-| `POST` | `/v1/jobs/{job_id}/cancel` | Solicita cancelamento. | API |
+| `POST` | `/v1/jobs/{job_id}/cancel` | Solicita cancelamento idempotente de um job. | API |
+| `POST` | `/v1/batches/{batch_id}/cancel` | Cancela o lote e bloqueia novas submissões com esse ID. | API |
 | `POST` | `/v1/gpu-lock/acquire` | Adquire lease de GPU. | API |
 | `POST` | `/v1/gpu-lock/release` | Libera lease de GPU. | API |
 | `GET` | `/v1/projects` | Lista projetos nos tiers disponíveis. | API |
@@ -51,11 +52,13 @@ Catálogo conferido nas declarações de [REST](../src/media8_engine/api.py) e [
 | `POST` | `/v1/admin/skills/install` | Instala um pacote de skill versionado. | Admin |
 | `GET` | `/v1/library/skills` | Lista pacotes instalados. | API |
 | `GET` | `/v1/library/skills/{skill_id}/{version}` | Lê instruções ou referência de uma versão. | API |
-| `GET` | `/v1/library/ref-profiles` | Lista revisões, com filtros de publicação ou SHA. | API |
+| `GET` | `/v1/library/ref-profiles` | Lista revisões, com filtros de publicação, SHA, `scope` ou `series_id`. | API |
+| `POST` | `/v1/ref-profiles/series` | Recebe o manifesto ordenado e retorna HTTP 202 com ID do job, do lote e do perfil. | API |
 | `GET` | `/v1/library/ref-profiles/{profile_id}/{revision}` | Lê o índice de uma revisão. | API |
 | `GET` | `/v1/library/ref-profiles/{profile_id}/{revision}/breakdown` | Entrega o breakdown completo. | API |
 | `GET` | `/v1/library/ref-profiles/{profile_id}/{revision}/files/{rel_path:path}` | Entrega um artefato autorizado da revisão. | API |
 | `GET` | `/v1/library/ref-profiles/{profile_id}/{revision}/evidence` | Lê evidência por JSON Pointer. | API |
+| `GET` | `/v1/library/ref-profiles/{profile_id}/{revision}/episodes/{episode_id}/{rel_path:path}` | Lê o breakdown, a transcrição ou um artefato do episódio. | API |
 | `GET` | `/v1/library/brand-kits` | Lista kits da biblioteca. | API |
 | `POST` | `/v1/library/brand-kits` | Publica um kit. | API |
 | `GET` | `/v1/library/brand-kits/{kit_id}` | Lê um kit pelo ID. | API |
@@ -82,7 +85,9 @@ Catálogo conferido nas declarações de [REST](../src/media8_engine/api.py) e [
 
 `GET /v1/library/skills` devolve versões individualmente em `skills[]`. O Starter Pack tem oito IDs com as versões `1.0.0` e `1.0.1`. Use `GET /v1/library/skills/{skill_id}/{version}` ou `m8_skills_read` para obter as instruções e o bridge exatos daquela versão. Um parâmetro `reference` lê o arquivo documental declarado no manifesto. [Estabilização pós-deploy](implementations/plano-008-estabilizacao-pos-deploy.md)
 
-## MCP · 34 tools
+Os jobs expõem `waiting_resource`, `cancelling`, `wait_duration_sec`, `run_duration_sec` e os dados de cancelamento. O job pai de série inclui progresso e `rea_coverage`. O resumo do lote contabiliza todos os jobs, incluindo os estados de espera e cancelamento. [Manifestações e cobertura no Plano 010](implementations/plano-010-cancelamento-e-ref-profile-serie.md)
+
+## MCP · 37 tools
 
 Transporte Streamable HTTP em `/mcp/`. Configure o Bearer da engine no cliente quando a chave estiver habilitada. Um `?` após o argumento indica valor opcional.
 
@@ -93,7 +98,8 @@ Transporte Streamable HTTP em `/mcp/`. Configure o Bearer da engine no cliente q
 | `m8_skills_list` | — | Lista metadados dos pacotes instalados. |
 | `m8_skills_read` | `skill_id, version, reference?` | Lê instruções, bridge ou uma referência declarada pelo pacote. |
 | `m8_ref_profiles_list` | `platform?, stable_id?, sha256?` | Consulta análises de referência publicadas por plataforma e ID ou por SHA-256. |
-| `m8_ref_profile_read` | `profile_id, revision, pointer?` | Lê o índice ou um trecho por JSON Pointer. O ponteiro vazio devolve o breakdown completo. |
+| `m8_ref_profile_read` | `profile_id, revision, pointer?, episode_id?` | Lê o índice, um breakdown ou um trecho por JSON Pointer. |
+| `m8_rea_analyze_series` | `request` | Enfileira a série e retorna os IDs para acompanhamento. |
 | `m8_edit_presets_list` | — | Lista os edit-presets e identifica a seleção padrão da biblioteca. |
 | `m8_edit_preset_read` | `preset_id` | Lê um edit-preset por ID ou ID@versão. |
 | `m8_edit_preset_save` | `document, parent?` | Publica o registro completo ou deriva uma nova publicação a partir de parent. |
@@ -122,3 +128,5 @@ Transporte Streamable HTTP em `/mcp/`. Configure o Bearer da engine no cliente q
 | `m8_project_feedback_log` | `project_id, note?, scope?, rule_patch?, add_editorial_directives?, add_avoid_rules?, apply_override?, promote_to_brand_kit?` | Registra ajuste da rodada em feedback_log.jsonl (aplicando override e/ou promovendo ao Brand Kit) ou consulta histórico quando note for omitido. |
 | `m8_job_status` | `job_id` | Consulta o status e resultado de um job assíncrono enfileirado via ?async_job=true. |
 | `m8_batch_status` | `batch_id` | Consulta resumo consolidado de um lote (`batch_id`) com totais e itens individuais. |
+| `m8_job_cancel` | `job_id` | Solicita cancelamento de um job. |
+| `m8_batch_cancel` | `batch_id` | Solicita cancelamento de um lote. |

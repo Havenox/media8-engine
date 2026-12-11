@@ -33,3 +33,9 @@ A rede e a normalização têm limites independentes. O downloader usa `nvenc_fa
 ## Armazenamento
 
 Os projetos em edição ficam HOT no SSD. As transições WARM e COLD são operações explícitas de storage e usam buckets S3 separados quando esse backend está ativo. O staging preserva as categorias de arquivos previstas por tier. As transferências verificam contagem, tamanhos e SHA-256 antes de eliminar a origem prevista pela transição. A hidratação devolve a composição e os arquivos preservados pelo tier de origem. Para originais que ficaram fora do snapshot, o manifesto orienta a conferência dos arquivos reintroduzidos. `purge-total` é a operação destrutiva explícita para remover um projeto de todos os tiers. [Gerenciador de storage](../src/media8_engine/storage_manager.py) · [Implantação S3](implementations/009-acoplamento-s3-rustfs-media8-engine.md)
+
+## Fila REA e análises de série
+
+O scheduler distingue espera de recurso de execução e concede ao REA um lease por vez. A engine persiste o ID remoto, acompanha o término e só libera o lease depois de confirmar que o job deixou de executar. Jobs de um lote cancelado deixam de ser admitidos pelo scheduler.
+
+O `ref-profile` de série usa `scope: series`, um manifesto ordenado e um único identificador versionado. Cada episódio aponta para um breakdown e seus artefatos. A camada interna reaproveita análises por SHA-256, revisão do REA, revisão dos modelos e opções compatíveis. Perfis individuais existentes usam `scope: single` e também podem fornecer evidência para a série. [Plano 010](implementations/plano-010-cancelamento-e-ref-profile-serie.md)

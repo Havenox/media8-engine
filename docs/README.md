@@ -3,7 +3,7 @@
 | Seção | Conteúdo |
 | --- | --- |
 | [Arquitetura](architecture.md) | Perfis, resolução da receita, execução e armazenamento |
-| [API e MCP](api-and-mcp.md) | Catálogo REST, autenticação e 34 tools MCP |
+| [API e MCP](api-and-mcp.md) | Catálogo REST, autenticação e tools MCP |
 | [Planos](plans/README.md) | Evolução técnica da engine, Planos 004, 007 e 008 |
 | [Implantações](implementations/README.md) | Estudos de caso 007, 009, 010 e 013 e comutação do Plano 008 |
 | [Benchmarks do Plano 008](benchmarks/plano-008/README.md) | Validação Blue/Green, RustFS, WebGL e NVENC |
@@ -11,3 +11,4 @@
 | [Inventário da migração](migracao-documental.md) | Destino dos documentos trazidos do Havenox-PC |
 | [Estabilização pós-deploy](implementations/plano-008-estabilizacao-pos-deploy.md) | Renderer Windows, reserva de VRAM e Starter Pack 1.0.1 |
 | [Plano 009](implementations/plano-009-gpu-first-download-fhd-paralelo.md) | GPU-first, Full HD e download paralelo |
+| [Plano 010](implementations/plano-010-cancelamento-e-ref-profile-serie.md) | Cancelamento por job/lote e ref-profile por série |
