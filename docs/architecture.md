@@ -39,3 +39,8 @@ Os projetos em edição ficam HOT no SSD. As transições WARM e COLD são opera
 O scheduler distingue espera de recurso de execução e concede ao REA um lease por vez. A engine persiste o ID remoto, acompanha o término e só libera o lease depois de confirmar que o job deixou de executar. Jobs de um lote cancelado deixam de ser admitidos pelo scheduler.
 
 O `ref-profile` de série usa `scope: series`, um manifesto ordenado e um único identificador versionado. Cada episódio aponta para um breakdown e seus artefatos. A camada interna reaproveita análises por SHA-256, revisão do REA, revisão dos modelos e opções compatíveis. Perfis individuais existentes usam `scope: single` e também podem fornecer evidência para a série. [Plano 010](implementations/plano-010-cancelamento-e-ref-profile-serie.md)
+
+
+## Autorização da entrega
+
+Em `review`, o editor aprova no chat a composição que revisou no Studio. A engine registra o aval por projeto, revisão e SHA-256 da entrada renderizável. A prévia e a captura de QA permanecem acessíveis. A entrega exige o aval no backend e o scheduler verifica a identidade novamente imediatamente antes do despacho. O `autopilot` exige autorização expressa e Visual QA válido para o hash atual. O renderer recebe credenciais apenas da engine. [Plano 011](implementations/plano-011-semver-autoupdate-e-trava-aprovacao.md)

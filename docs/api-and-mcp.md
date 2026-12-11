@@ -87,7 +87,13 @@ Catálogo conferido nas declarações de [REST](../src/media8_engine/api.py) e [
 
 Os jobs expõem `waiting_resource`, `cancelling`, `wait_duration_sec`, `run_duration_sec` e os dados de cancelamento. O job pai de série inclui progresso e `rea_coverage`. O resumo do lote contabiliza todos os jobs, incluindo os estados de espera e cancelamento. [Manifestações e cobertura no Plano 010](implementations/plano-010-cancelamento-e-ref-profile-serie.md)
 
-## MCP · 37 tools
+## Aprovação de entrega e versões
+
+`GET /health` expõe `engine_version` e `min_client_version`. Use `GET /v1/projects/{project_id}/approve` para consultar a identidade da composição e `POST /v1/projects/{project_id}/approve` para registrar o hash revisado e a nota de aprovação. A compilação, os artefatos de composição do Visual QA e os jobs de entrega expõem `composition_hash` e `revision`.
+
+Conflitos de entrega usam `409` com `code`, `studio_url`, `composition_hash`, `revision` e `qa_pending`. Os códigos são `approval_required`, `approval_stale`, `autopilot_authorization_required`, `visual_qa_required` e `visual_qa_blocked`. Jobs que ficaram obsoletos na fila devolvem `approval_stale` no resultado. Em MCP, conflitos imediatos vêm no resultado da ferramenta com `status_code: 409`. [Plano 011](implementations/plano-011-semver-autoupdate-e-trava-aprovacao.md)
+
+## MCP · 38 tools
 
 Transporte Streamable HTTP em `/mcp/`. Configure o Bearer da engine no cliente quando a chave estiver habilitada. Um `?` após o argumento indica valor opcional.
 
@@ -114,7 +120,8 @@ Transporte Streamable HTTP em `/mcp/`. Configure o Bearer da engine no cliente q
 | `m8_assets_slice_broll` | `project_id, source_rel, start, duration, output_name` | Extrai B-roll contínuo em h264_nvenc para derived/brolls/ e hf/assets/stock/. |
 | `m8_cutout_25d` | `project_id, start, duration, output_name, source_rel?, mode?, prompts?, exclude_prompts?, feather_px?, morph_close_px?, fill_holes_max_area?` | Fatia janela exata do vídeo e envia ao background-remover (:8765) com a seleção de máscara da receita. |
 | `m8_scene_compile_hyperframes` | `project_id, spec, force_unlocked_only?` | Compila cenas HTML/GSAP em 3 camadas (edit-preset + Brand-Kit + overrides) preservando cenas locked. |
-| `m8_render_and_qa` | `project_id, quality?, output_name?, soundtrack_path?, run_qa?, visual_qa_mode?, async_job?, batch_id?` | Renderiza no hf-renderer GPU (:9847), aplica mixagem (-14 LUFS) opcional e valida via qa-gate. Com async_job=True retorna job_id imediato. |
+| `m8_project_approve` | `project_id, composition_hash, approval_note, approved_by?, acknowledge_qa_warnings?` | Registra o aval que o editor deu no chat para a revisão. |
+| `m8_render_and_qa` | `project_id, quality?, output_name?, soundtrack_path?, run_qa?, visual_qa_mode?, autopilot_authorized?, authorization_note?, async_job?, batch_id?` | Renderiza no hf-renderer GPU (:9847), aplica mixagem (-14 LUFS) opcional e valida via qa-gate. Com async_job=True retorna job_id imediato. |
 | `m8_storage_transition` | `project_id, target_tier, keep_renders_in_cold?` | Move explicitamente o projeto entre HOT, WARM (purga inbox/) e COLD (mantém só recipe/). |
 | `m8_storage_hydrate_check` | `project_id` | Verifica manifesto sha256 para reidratar um projeto COLD/WARM de volta para HOT. |
 | `m8_purge_total` | `project_id, confirm, confirm_slug` | Apaga 100% do projeto. Requer confirm=True e confirm_slug == project_id. |

@@ -8,3 +8,4 @@
 - [Estabilização pós-deploy do Plano 008](plano-008-estabilizacao-pos-deploy.md)
 - [Plano 009 · GPU-first e download paralelo](plano-009-gpu-first-download-fhd-paralelo.md)
 - [Plano 010 · Cancelamento de jobs e ref-profile por série](plano-010-cancelamento-e-ref-profile-serie.md)
+- [Plano 011 · SemVer, atualização do cliente e aprovação de entrega](plano-011-semver-autoupdate-e-trava-aprovacao.md)
