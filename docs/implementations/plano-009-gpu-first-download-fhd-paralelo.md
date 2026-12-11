@@ -43,9 +43,11 @@ A auditoria final retornou saúde ok na engine, no downloader, no renderer e no 
 
 As suítes locais passaram com 95 testes na engine, 37 no downloader e 11 no cliente. A integração da CLI em loopback demonstrou duas transferências reais simultâneas, validação com FFprobe e retomada sem repetir itens. A confirmação do NVENC e da VRAM ociosa no container candidato, assim como o comparativo em produção, ficam para a janela de ativação.
 
-### Ativação pendente
+<a id="ativação-pendente"></a>
 
-Use os comandos na próxima janela autorizada. Antes de **cada build ou recriação**, confira `GET http://localhost:8780/v1/scheduler` com `busy=false` e `waiting=0`, `GET http://localhost:9847/health` com `activeRenders=0` e `activeChunkSlots=0`, a ausência de jobs ativos e também `GET http://localhost:8790/health` com `active_downloads=0`. Use `/v1/jobs?status=queued` e `/v1/jobs?status=running` para conferir a fila, e as credenciais configuradas localmente nos pedidos autenticados.
+### Procedimento de ativação
+
+Use este procedimento em janela autorizada. Antes de **cada build ou recriação**, confira `GET http://localhost:8780/v1/scheduler` com `busy=false` e `waiting=0`, `GET http://localhost:9847/health` com `activeRenders=0` e `activeChunkSlots=0`, a ausência de jobs ativos e também `GET http://localhost:8790/health` com `active_downloads=0`. Use `/v1/jobs?status=queued` e `/v1/jobs?status=running` para conferir a fila, e as credenciais configuradas localmente nos pedidos autenticados.
 
 ```powershell
 $engineRoot = 'C:\Users\Havenox\aplicacoes\media8-engine'
@@ -83,3 +85,12 @@ Confira `GET /v1/satellites` e `GET /v1/scheduler`. Execute o smoke abaixo com u
 docker exec m8-media-downloader ffmpeg -hide_banner -loglevel error -f lavfi -i "testsrc2=s=1280x720:r=30" -t 1 -c:v h264_nvenc -f null -
 docker exec m8-media-downloader nvidia-smi --query-compute-apps=pid,process_name,used_gpu_memory --format=csv
 ```
+
+## Ativação em produção · 11/12/2026
+
+A nova janela confirmou zero renders, chunks, downloads, jobs ativos e espera no scheduler antes da intervenção. As imagens anteriores receberam as tags `m8-media8-engine:rollback-pre-gpu-first` e `m8-media-downloader:rollback-pre-gpu-first`. A engine `eb19b94` e o downloader `023ef0c` foram recriados após nova checagem de ociosidade. O PID do renderer Windows e o horário de início do Studio conferiram antes e depois.
+
+- Saúde `ok` nas portas 8780, 8790, 9847 e 3010. A API da engine confirmou os seis satélites acessíveis, `vram_budget_mb=9500`, `webgl_extra_vram_mb=1500` e quatro slots no pool `nvenc_fast`.
+- `h264_nvenc` codificou um vídeo sintético de 1280 × 720 a 30 fps dentro do downloader. O próprio downloader reservou e devolveu o lease via rede interna.
+- Em repouso, o `nvidia-smi` do WSL2 retornou zero processos de compute. O controle positivo também retornou a lista vazia durante o encode, então essa interface não atribui VRAM por container. No host, o uso global foi de 2.011 MiB antes para 2.230 MiB durante o encode e retornou a 2.009 MiB em três amostras ociosas, com encoder a 0%. Nenhum processo vivo dos dois containers manteve descritores de GPU abertos. Não foi observada retenção após o teste.
+- Pytest isolado nos containers aprovou 95 testes da engine e 37 do downloader. O downloader emitiu um aviso de descontinuação do TestClient. O teste legado da engine usou o orçamento padrão histórico apenas dentro do processo do pytest. A API de produção manteve 9.500 MB.
