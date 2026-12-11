@@ -24,6 +24,7 @@ from media8_engine import (
     camera_captions,
     clients,
     qa_gate,
+    rea_series,
     scene_builder,
     storage_manager,
     transfer,
@@ -112,6 +113,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        await ref_profiles.reconcile_remote(cfg, gpu_lock)
         try:
             async with mcp_srv.session_manager.run():
                 yield
@@ -229,7 +231,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         coro_fn: Callable[[], Awaitable[object]],
     ):
         if async_job:
-            ticket = job_queue.submit_async(coro_fn, project_id=project_id, operation=operation, batch_id=batch_id)
+            ticket = job_queue.submit_async(
+                coro_fn, project_id=project_id, operation=operation, batch_id=batch_id,
+                requires_resource=not operation.startswith("ingest_url:") or operation == "ingest_url:rea_analyze",
+            )
             return JSONResponse(status_code=202, content=ticket)
         return await coro_fn()
 
@@ -262,13 +267,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.post("/v1/jobs/{job_id}/cancel", dependencies=[Depends(require_api_key)])
-    def cancel_engine_job(job_id: str):
+    async def cancel_engine_job(job_id: str):
         try:
             return job_queue.cancel_job(job_id)
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except RuntimeError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/v1/batches/{batch_id}/cancel", dependencies=[Depends(require_api_key)])
+    async def cancel_engine_batch(batch_id: str):
+        try:
+            return job_queue.cancel_batch(batch_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.post("/v1/gpu-lock/acquire", dependencies=[Depends(require_api_key)])
     async def acquire_gpu_lock(req: GpuLockAcquireRequest):
@@ -684,8 +694,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(404,str(exc)) from exc
 
     @app.get("/v1/library/ref-profiles", dependencies=[Depends(require_api_key)])
-    def list_refs(platform: str | None=None, stable_id: str | None=None, sha256: str | None=None):
-        return {"ref_profiles": ref_profiles.catalog(ref_profiles.library_root(cfg),platform,stable_id,sha256)}
+    def list_refs(platform: str | None=None, stable_id: str | None=None, sha256: str | None=None,
+                  scope: str | None=None, series_id: str | None=None):
+        docs = ref_profiles.catalog(ref_profiles.library_root(cfg), platform, stable_id, sha256)
+        return {"ref_profiles": [
+            doc for doc in docs if (not scope or doc["scope"] == scope)
+            and (not series_id or doc.get("series_id") == series_id)
+        ]}
+
+    @app.post("/v1/ref-profiles/series", status_code=202, dependencies=[Depends(require_api_key)])
+    async def analyze_series(req: rea_series.SeriesRequest):
+        return rea_series.enqueue(cfg, gpu_lock, job_queue, req)
 
     def ref_directory(profile_id: str, revision: int):
         try:
@@ -697,11 +716,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def read_ref(profile_id: str, revision: int):
         directory=ref_directory(profile_id,revision)
         doc=edit_presets.read(directory/"profile.json")
+        doc.setdefault("scope", "single")
         return {**doc,"publications":ref_profiles.publications(ref_profiles.library_root(cfg),doc)}
 
     @app.get("/v1/library/ref-profiles/{profile_id}/{revision}/breakdown", dependencies=[Depends(require_api_key)])
     def ref_breakdown(profile_id: str, revision: int):
         return FileResponse(ref_directory(profile_id,revision)/"breakdown.json",media_type="application/json")
+
+    @app.get(
+        "/v1/library/ref-profiles/{profile_id}/{revision}/episodes/{episode_id}/{rel_path:path}",
+        dependencies=[Depends(require_api_key)],
+    )
+    def series_episode_file(profile_id: str, revision: int, episode_id: str, rel_path: str):
+        directory = ref_directory(profile_id, revision)
+        try:
+            file = rea_series.episode_file(ref_profiles.library_root(cfg), directory, episode_id, rel_path)
+            if not file.is_file():
+                raise FileNotFoundError(rel_path)
+        except (ValueError, FileNotFoundError, KeyError) as exc:
+            raise HTTPException(404, "Evidência do episódio ausente") from exc
+        return FileResponse(file)
 
     @app.get("/v1/library/ref-profiles/{profile_id}/{revision}/files/{rel_path:path}", dependencies=[Depends(require_api_key)])
     def ref_file(profile_id: str, revision: int,rel_path:str):

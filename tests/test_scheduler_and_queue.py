@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 import time
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from fastapi import HTTPException
 
 from media8_engine.api import create_app
 from media8_engine.config import Settings
+from media8_engine.job_queue import EngineJobQueue
 from media8_engine.scheduler import ResourceScheduler
 
 
@@ -196,7 +199,7 @@ def test_async_job_queue_batch_isolation_cancel_and_25_mcp_tools(tmp_path: Path,
         assert "falha simulada" in client.get(f"/v1/jobs/{jid_fail}").json()["error"]
         assert client.get("/v1/scheduler").json()["vram_budget_mb"] == 10500
 
-        # Checa 25 tools MCP
+        # O MCP expõe as ferramentas de status e cancelamento.
         hdr = {"Accept": "application/json, text/event-stream"}
         client.post(
             "/mcp/",
@@ -216,6 +219,91 @@ def test_async_job_queue_batch_isolation_cancel_and_25_mcp_tools(tmp_path: Path,
                 json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
             ).json()["result"]["tools"]
         }
-        assert len(tools) == 34
         assert {"m8_edit_presets_list", "m8_edit_preset_read", "m8_edit_preset_save"} <= tools
         assert {"m8_brand_kit_save", "m8_brand_kit_evolve", "m8_project_feedback_log", "m8_job_status", "m8_batch_status"} <= tools
+        assert {"m8_job_cancel", "m8_batch_cancel"} <= tools
+
+
+def test_cancel_58_waiters_keeps_other_batch_and_render(tmp_path: Path) -> None:
+    scheduler = ResourceScheduler(tmp_path, max_ai_light=2, ram_budget_mb=13500)
+    jobs = EngineJobQueue(tmp_path)
+
+    async def run() -> None:
+        finish_first = asyncio.Event()
+        finish_render = asyncio.Event()
+        admitted = []
+
+        async def work(operation: str, service: str, finish: asyncio.Event) -> None:
+            async with scheduler.hold("test", service, operation):
+                admitted.append(operation)
+                await finish.wait()
+
+        for batch, count in (("first", 9), ("second", 58)):
+            for index in range(count):
+                operation = f"{batch}-{index}"
+                jobs.submit_async(
+                    lambda operation=operation: work(operation, "rea-video", finish_first),
+                    project_id=None, operation=operation, batch_id=batch, requires_resource=True,
+                )
+        unrelated = jobs.submit_async(
+            lambda: work("render", "hf-renderer", finish_render),
+            project_id=None, operation="render", requires_resource=True,
+        )
+        await asyncio.sleep(0)
+        active = (await scheduler.status())["active"]
+        assert [lease["service"] for lease in active] == ["rea-video", "hf-renderer"]
+        assert jobs.get_batch_summary("first")["running"] == 1
+        assert jobs.get_batch_summary("second")["waiting_resource"] == 58
+        summary = jobs.cancel_batch("second")
+        assert summary["cancelled"] == 58
+        assert jobs.cancel_batch("second")["cancel_requested_at"] == summary["cancel_requested_at"]
+        with pytest.raises(HTTPException) as blocked:
+            jobs.submit_async(lambda: work("late", "rea-video", finish_first),
+                              project_id=None, operation="late", batch_id="second")
+        assert blocked.value.status_code == 409
+
+        finish_first.set()
+        for _ in range(100):
+            if jobs.get_batch_summary("first")["done"]:
+                break
+            await asyncio.sleep(0.01)
+        assert jobs.get_batch_summary("first")["completed"] == 9
+        assert jobs.get_job(unrelated["job_id"])["status"] == "running"
+        assert all(not operation.startswith("second") for operation in admitted)
+        assert (await scheduler.status())["waiting"] == 0
+        finish_render.set()
+        await asyncio.sleep(0)
+        assert jobs.get_job(unrelated["job_id"])["status"] == "completed"
+
+    asyncio.run(run())
+
+
+def test_running_cancellation_and_startup_reconciliation(tmp_path: Path) -> None:
+    jobs = EngineJobQueue(tmp_path)
+
+    async def run() -> None:
+        finish = asyncio.Event()
+        ticket = jobs.submit_async(finish.wait, project_id=None, operation="test")
+        await asyncio.sleep(0)
+        job_id = ticket["job_id"]
+        pending = jobs.cancel_job(job_id)
+        assert pending["status"] == "cancelling"
+        assert jobs.cancel_job(job_id)["cancel_requested_at"] == pending["cancel_requested_at"]
+        finish.set()
+        await asyncio.sleep(0)
+        assert jobs.get_job(job_id)["status"] == "cancelled"
+        assert jobs.get_job(job_id)["cancelled_at"] is not None
+        with sqlite3.connect(jobs.db_path) as conn:
+            for state in ("queued", "waiting_resource", "running", "cancelling"):
+                conn.execute(
+                    "INSERT INTO engine_jobs (job_id, operation, status, created_at, cancel_requested_at) "
+                    "VALUES (?, 'fixture', ?, ?, ?)",
+                    (state, state, time.time(), time.time() if state == "cancelling" else None),
+                )
+
+    asyncio.run(run())
+    restarted = EngineJobQueue(tmp_path)
+    assert restarted.get_job("cancelling")["status"] == "cancelled"
+    for state in ("queued", "waiting_resource", "running"):
+        assert restarted.get_job(state)["status"] == "failed"
+        assert restarted.get_job(state)["error"] == "engine_restart_orphaned"

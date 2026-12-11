@@ -33,6 +33,7 @@ class Rea:
         self.lock = lock
         self.posts = []
         self.deletes = []
+        self.keys = {}
         self.fail = None
         self.tree = {
             "shots": [
@@ -53,12 +54,18 @@ class Rea:
         url = req.url.path
         if req.method == "POST":
             assert self.lock.active
+            assert req.url.params["wait"] == "false"
+            key = req.url.params["idempotency_key"]
             self.posts.append(url)
             await asyncio.sleep(0.015)
+            job_id = self.keys.setdefault(key, f"job_{len(self.keys) + 1}")
             return httpx.Response(
                 200,
-                json={"job_id": "job_" + str(len(self.posts)), "summary_text": "ok"},
+                json={"job_id": job_id, "status": "queued"},
             )
+        if req.method == "GET" and url.rsplit("/", 1)[-1].startswith("job_"):
+            assert self.lock.active
+            return httpx.Response(200, json={"status": "completed", "result": {"summary_text": "ok"}})
         assert not self.lock.active
         if self.fail and url.endswith(self.fail):
             return httpx.Response(503)

@@ -217,17 +217,12 @@ def test_b6_render_client_uses_relative_project_dir_streams_output_and_reports_s
     out_mp4 = proj / "renders" / "raw_final.mp4"
     stages: list[str] = []
 
-    from media8_engine.job_queue import _current_stage_reporter
-
-    tok = _current_stage_reporter.set(stages.append)
-    try:
-        res = asyncio.run(
-            clients.render_project_via_hf(
-                cfg, lock, project_hf_dir=proj / "hf", output_mp4=out_mp4, quality="delivery", fps=30, gpu=True
-            )
+    monkeypatch.setattr(clients, "report_job_stage", stages.append)
+    res = asyncio.run(
+        clients.render_project_via_hf(
+            cfg, lock, project_hf_dir=proj / "hf", output_mp4=out_mp4, quality="delivery", fps=30, gpu=True
         )
-    finally:
-        _current_stage_reporter.reset(tok)
+    )
 
     assert captured_payload["projectDir"] == "p_b6/hf"
     assert out_mp4.read_bytes() == b"MP4_STREAM_OK"

@@ -4,6 +4,8 @@ import asyncio
 import hashlib
 import json
 import re
+import shutil
+import uuid
 import sqlite3
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -14,6 +16,8 @@ import httpx
 
 from .edit_presets import read, write
 from .editorial_schema import asset, pointer
+from .job_queue import current_job
+from .rea_remote import track
 
 TRACKING = {"fbclid", "gclid", "igsh", "si"}
 COVERAGE = {"ocr", "stems", "packaging"}
@@ -155,6 +159,7 @@ def catalog(root, platform=None, stable_id=None, sha256=None):
     items = []
     for path in sorted(root.glob("ref-*/r*/profile.json")):
         doc = read(path)
+        doc.setdefault("scope", "single")
         pubs = publications(root, doc)
         if (platform or stable_id) and not any(
             (not platform or p["platform"] == platform)
@@ -162,7 +167,7 @@ def catalog(root, platform=None, stable_id=None, sha256=None):
             for p in pubs
         ):
             continue
-        if sha256 and doc["variant"]["sha256"] != sha256:
+        if sha256 and (doc.get("variant") or {}).get("sha256") != sha256:
             continue
         items.append(doc)
     return sorted(items, key=lambda d: (d["id"], d["revision"]))
@@ -414,11 +419,20 @@ async def collect(
     pub=None,
     variant=None,
     refresh=False,
+    internal=False,
+    expected_sha=None,
 ):
-    root = library_root(cfg)
+    public_root = library_root(cfg)
+    root = public_root / '.episode-evidence' if internal else public_root
     fingerprint = await asyncio.to_thread(sha, path)
+    if expected_sha and fingerprint != expected_sha:
+        raise ValueError("SHA-256 do episódio diverge do manifesto")
     base = cfg.rea_video_url.rstrip("/")
     async with flight(root, "sha:" + fingerprint):
+        if internal and not refresh:
+            existing = await asyncio.to_thread(find_episode, public_root, fingerprint, wanted)
+            if existing is not None:
+                return existing
         by_hash = catalog(root, sha256=fingerprint)
         by_pub = (
             catalog(root, platform=pub["platform"], stable_id=pub["stable_id"])
@@ -447,7 +461,7 @@ async def collect(
             previous = [d for d in catalog(root) if d["id"] == profile]
             for doc in reversed(previous):
                 if (
-                    not refresh
+                    not internal and not refresh
                     and doc["variant"]["sha256"] == fingerprint
                     and compatible(doc["options"], wanted)
                 ):
@@ -465,36 +479,56 @@ async def collect(
             stage = parent / (".staging-" + key)
             stage.mkdir(parents=True, exist_ok=True)
             pending = stage / "pending.json"
-            if pending.exists():
-                job = read(pending)
-            else:
-                config = {
-                    k: v for k, v in wanted.items() if k not in {"models", "analyzer"}
-                }
-                async with gpu_lock.hold(
-                    owner="media8-engine",
-                    service="rea-video",
-                    operation="decompose:" + path.name,
-                ):
-                    if multipart:
-                        with path.open("rb") as fh:
-                            r = await client.post(
-                                base + "/v1/decompose?wait=true",
-                                headers=headers,
-                                files={"file": (path.name, fh, "video/mp4")},
-                                data={"config": json.dumps(config)},
+            attempt = stage / "attempt.json"
+            execution = current_job.get()
+            try:
+                if pending.is_file() and read(pending).get("_complete"):
+                    job = read(pending)
+                else:
+                    async with gpu_lock.hold(
+                        owner="media8-engine", service="rea-video", operation="decompose:" + path.name,
+                    ):
+                        if not attempt.is_file():
+                            job_key = execution.job_id if execution else uuid.uuid4().hex
+                            write(attempt, {"key": digest(f"{job_key}:{key}")})
+                        idempotency_key = read(attempt)["key"]
+                        config = {k: v for k, v in wanted.items() if k not in {"models", "analyzer"}}
+
+                        async def submit():
+                            params = {"wait": "false", "idempotency_key": idempotency_key}
+                            if multipart:
+                                with path.open("rb") as fh:
+                                    return await client.post(
+                                        base + "/v1/decompose", params=params, headers=headers,
+                                        files={"file": (path.name, fh, "video/mp4")},
+                                        data={"config": json.dumps(config)},
+                                    )
+                            return await client.post(
+                                base + "/v1/decompose-json", params=params, headers=headers,
+                                json={**config, "server_path": str(path)},
                             )
-                    else:
-                        r = await client.post(
-                            base + "/v1/decompose-json?wait=true",
-                            headers=headers,
-                            json={**config, "server_path": str(path)},
+
+                        cached_job = read(pending) if pending.is_file() else None
+                        if cached_job and execution:
+                            execution.record_remote_job(cached_job["job_id"])
+                        job = await track(
+                            client, base, headers, submit, lambda value: write(pending, value), job=cached_job,
                         )
-                    r.raise_for_status()
-                    job = r.json()
-                if not re.fullmatch(r"[A-Za-z0-9_-]+", job.get("job_id", "")):
-                    raise ValueError("REA não retornou ID de job válido")
-                write(pending, job)
+                        write(pending, {**job, "_complete": True})
+            except asyncio.CancelledError:
+                await cleanup(client, base, headers, pending)
+                shutil.rmtree(stage, ignore_errors=True)
+                raise
+            except RuntimeError:
+                # O satélite confirmou falha ou a perda do job. Uma futura tentativa ganha nova chave.
+                await cleanup(client, base, headers, pending)
+                pending.unlink(missing_ok=True)
+                attempt.unlink(missing_ok=True)
+                raise
+            if execution is not None and execution.cancel_requested:
+                await cleanup(client, base, headers, pending)
+                shutil.rmtree(stage, ignore_errors=True)
+                execution.checkpoint()
             endpoint = base + "/v1/jobs/" + job["job_id"]
             try:
                 bd = await download(
@@ -503,6 +537,7 @@ async def collect(
             except httpx.HTTPStatusError as exc:
                 if exc.response.status_code in (404, 410):
                     pending.replace(stage / "expired.json")
+                    attempt.unlink(missing_ok=True)
                 raise
             breakdown = read(stage / "breakdown.json")
             if not isinstance(breakdown, dict) or not isinstance(
@@ -540,6 +575,7 @@ async def collect(
             doc = {
                 "schema_version": 1,
                 "type": "ref-profile",
+                "scope": "single",
                 "id": profile,
                 "version": "1.0.0",
                 "revision": revision,
@@ -568,15 +604,79 @@ async def collect(
                     "analysis": breakdown.get("analysis", {}),
                 },
             )
-            write(stage / "response.json", job)
+            write(stage / "response.json", {k: v for k, v in job.items() if k != "_complete"})
             write(stage / "profile.json", doc)
             write(stage / "cleanup.json", {"job_id": job["job_id"]})
             final = parent / f"r{revision}"
+            if execution is not None and execution.cancel_requested:
+                await cleanup(client, base, headers, pending)
+                shutil.rmtree(stage, ignore_errors=True)
+                execution.checkpoint()
             stage.rename(final)
+            if execution is not None and not internal:
+                execution.committed = True
+            if internal:
+                await cleanup(client, base, headers, final / "cleanup.json")
+                return final, doc
             remember(root, doc, pub)
             remember_variant(root, doc, path.name, variant)
             await cleanup(client, base, headers, final / "cleanup.json")
             return response(root, doc)
+
+
+def verified_revision(directory, document):
+    try:
+        breakdown = directory / "breakdown.json"
+        if sha(breakdown) != document["breakdown_sha256"] or not isinstance(read(breakdown).get("shots"), list):
+            return False
+        manifest = directory / "files.json"
+        if sha(manifest) != document["artifact_manifest_sha256"]:
+            return False
+        return all(
+            sha(asset(directory, item["path"])) == item["sha256"]
+            for item in read(manifest).values()
+        )
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def find_episode(public_root, fingerprint, wanted):
+    for source in (public_root / ".episode-evidence", public_root):
+        for document in reversed(catalog(source, sha256=fingerprint)):
+            if document["scope"] == "single" and compatible(document["options"], wanted):
+                directory = revision_dir(source, document["id"], document["revision"])
+                if verified_revision(directory, document):
+                    return directory, document
+    return None
+
+
+async def reconcile_remote(cfg, gpu_lock):
+    """Resolve o aceite remoto interrompido antes de voltar a admitir trabalho."""
+    root = library_root(cfg)
+    attempts = [
+        *root.glob("ref-*/.staging-*/attempt.json"),
+        *(root / ".episode-evidence").glob("ref-*/.staging-*/attempt.json"),
+    ]
+    for attempt in attempts:
+        stage = attempt.parent
+        pending = stage / "pending.json"
+        job = read(pending) if pending.is_file() else None
+        if job and job.get("_complete"):
+            continue
+        remote_id = job["job_id"] if job else digest("decompose:" + read(attempt)["key"])
+        headers = {"X-API-Key": cfg.rea_video_api_key}
+        async with (
+            gpu_lock.hold("media8-engine", "rea-video", "reconcile:" + remote_id),
+            httpx.AsyncClient(timeout=10) as client,
+        ):
+            result = await track(
+                client, cfg.rea_video_url.rstrip("/"), headers, None, lambda _: None,
+                job={"job_id": remote_id}, reconcile=True,
+            )
+        if result.pop("remote_status") == "completed":
+            write(pending, {**result, "_complete": True})
+        else:
+            shutil.rmtree(stage, ignore_errors=True)
 
 
 async def retry_cleanup(cfg, doc):

@@ -41,7 +41,7 @@ def test_satellite_clients_cleanup_jobs_on_success_and_failure(tmp_path: Path, m
                 return httpx.Response(200, json={"job_id": "wx_1", "segments": []}, request=req)
             if "/v1/decompose-json" in url:
                 calls.append(("POST", url, None))
-                return httpx.Response(200, json={"job_id": "rea_1", "summary_text": "ok"}, request=req)
+                return httpx.Response(200, json={"job_id": "rea_1", "status": "queued"}, request=req)
             if "/v1/jobs" in url:
                 data = kwargs.get("data") or {}
                 parsed = json.loads(data["config"])
@@ -59,6 +59,8 @@ def test_satellite_clients_cleanup_jobs_on_success_and_failure(tmp_path: Path, m
         async def get(self, url: str, **_kwargs):
             req = httpx.Request("GET", url)
             calls.append(("GET", url, None))
+            if url.endswith("/v1/jobs/rea_1"):
+                return httpx.Response(200, json={"status": "completed", "result": {}}, request=req)
             return httpx.Response(200, json={"status": "failed", "error": "boom"}, request=req)
 
         async def delete(self, url: str, **_kwargs):

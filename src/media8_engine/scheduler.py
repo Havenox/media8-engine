@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator
 
 from media8_engine.gpu_lock import GpuLockManager
+from media8_engine.job_queue import JobExecution, current_job
 
 SERVICE_PROFILES: dict[str, tuple[str, int, int]] = {
     "background-remover": ("ai_heavy", 8000, 6500),
@@ -56,6 +57,7 @@ class _Waiter:
     enqueued_at: float
     render_profile: str | None = None
     cancelled: bool = False
+    execution: JobExecution | None = None
 
 
 class ResourceScheduler(GpuLockManager):
@@ -156,6 +158,10 @@ class ResourceScheduler(GpuLockManager):
         del self._history[25:]
 
     def _can_admit(self, w: _Waiter) -> bool:
+        if w.execution is not None and w.execution.cancel_requested and not w.execution.committed:
+            return False
+        if w.service == "rea-video" and any(lease.service == w.service for lease in self._active_leases.values()):
+            return False
         pool_counts = Counter(l.pool for l in self._active_leases.values())
         if w.pool == "render_hf":
             if any(l.render_profile == "webgl-heavy" for l in self._active_leases.values()):
@@ -215,6 +221,9 @@ class ResourceScheduler(GpuLockManager):
         if ram_mb > self.ram_budget_mb or vram_mb > self.vram_budget_mb:
             raise ValueError(f"Reserva excede orçamento para {service}: RAM={ram_mb} MB VRAM={vram_mb} MB")
         wait_timeout = float(timeout_sec if timeout_sec is not None else self.default_acquire_timeout_sec)
+        execution = current_job.get()
+        if execution is not None:
+            execution.waiting()
 
         async with self._cond:
             self._seq += 1
@@ -228,13 +237,18 @@ class ResourceScheduler(GpuLockManager):
                 ram_mb=ram_mb,
                 ttl_sec=ttl,
                 enqueued_at=time.time(), render_profile=render_profile,
+                execution=execution,
             )
             self._waiters.append(waiter)
             deadline = time.monotonic() + wait_timeout
             try:
                 while True:
+                    if execution is not None:
+                        execution.checkpoint()
                     self._evict_expired_sync()
                     if self._pick_next_eligible_seq() == waiter.seq:
+                        if execution is not None:
+                            execution.running()
                         self._waiters.remove(waiter)
                         now = time.time()
                         lease = ScheduledLease(
@@ -263,8 +277,9 @@ class ResourceScheduler(GpuLockManager):
                     if rem <= 0:
                         raise TimeoutError(f"Timeout ({wait_timeout}s) aguardando recurso para {service}:{operation}")
                     try:
-                        await asyncio.wait_for(self._cond.wait(), timeout=min(rem, 15.0))
-                    except asyncio.TimeoutError:
+                        async with asyncio.timeout(min(rem, 15.0)):
+                            await self._cond.wait()
+                    except TimeoutError:
                         # Acorda periodicamente para checar expiração de leases
                         continue
             except BaseException:
@@ -333,7 +348,10 @@ class ResourceScheduler(GpuLockManager):
                 "webgl_extra_vram_mb": self.webgl_extra_vram_mb,
                 "webgl_extra_ram_mb": self.webgl_extra_ram_mb,
                 "webgl_timeout_sec": self.webgl_timeout_sec,
-                "queue": [asdict(w) for w in self._waiters],
+                "queue": [
+                    {key: value for key, value in vars(w).items() if key != "execution"}
+                    for w in self._waiters
+                ],
                 "pool_active": pool_active,
                 "waiting_by_pool": waiting_pools,
                 "last_heavy_service": self._last_heavy_service,

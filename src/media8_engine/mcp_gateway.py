@@ -10,7 +10,7 @@ from mcp.server.mcpserver import MCPServer
 
 from media8_engine import asset_curator, brand_kits, camera_captions, clients, qa_gate, scene_builder, storage_manager, transfer, url_ingest, wave_cutter
 from media8_engine.config import Settings
-from . import edit_presets
+from . import edit_presets, rea_series
 from media8_engine.gpu_lock import GpuLockManager, inspect_gpu, inspect_runtime_caps
 from media8_engine.job_queue import EngineJobQueue
 from media8_engine.schemas import IngestUrlRequest
@@ -52,13 +52,27 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         return json.dumps(refs.catalog(refs.library_root(settings),platform,stable_id,sha256))
 
     @mcp.tool()
-    def m8_ref_profile_read(profile_id:str,revision:int,pointer:str | None=None) -> str:
+    def m8_ref_profile_read(profile_id:str,revision:int,pointer:str | None=None,episode_id:str | None=None) -> str:
         """Lê o índice ou um trecho por JSON Pointer. O ponteiro vazio devolve o breakdown completo."""
         from . import ref_profiles as refs
         root=refs.library_root(settings)
+        directory = refs.revision_dir(root, profile_id, revision)
+        if episode_id is not None:
+            from .editorial_schema import pointer as select
+            episode = edit_presets.read(rea_series.episode_file(root, directory, episode_id, "breakdown.json"))
+            return json.dumps(select(episode, pointer or ""), ensure_ascii=False)
         if pointer is not None:
             return json.dumps(refs.evidence(root,profile_id,revision,pointer),ensure_ascii=False)
-        return json.dumps(edit_presets.read(refs.revision_dir(root,profile_id,revision)/"profile.json"),ensure_ascii=False)
+        document = edit_presets.read(directory / "profile.json")
+        document.setdefault("scope", "single")
+        return json.dumps(document, ensure_ascii=False)
+
+    @mcp.tool()
+    async def m8_rea_analyze_series(request: rea_series.SeriesRequest) -> str:
+        """Enfileira uma série ordenada para produzir um ref-profile. Retorna job, lote e cobertura."""
+        if job_queue is None:
+            raise RuntimeError("Job queue indisponível")
+        return json.dumps(rea_series.enqueue(settings, gpu_lock, job_queue, request), ensure_ascii=False)
 
     @mcp.tool()
     def m8_edit_presets_list() -> str:
@@ -306,7 +320,9 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
 
         if async_job and job_queue is not None:
             return json.dumps(
-                job_queue.submit_async(_work, project_id=project_id, operation="render", batch_id=batch_id),
+                job_queue.submit_async(
+                    _work, project_id=project_id, operation="render", batch_id=batch_id, requires_resource=True,
+                ),
                 ensure_ascii=False,
                 indent=2,
             )
@@ -513,5 +529,19 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         if job_queue is None:
             raise RuntimeError("Job queue indisponível")
         return json.dumps(job_queue.get_batch_summary(batch_id), ensure_ascii=False, indent=2, default=str)
+
+    @mcp.tool()
+    async def m8_job_cancel(job_id: str) -> str:
+        """Solicita cancelamento de um job e devolve seu estado atual."""
+        if job_queue is None:
+            raise RuntimeError("Job queue indisponível")
+        return json.dumps(job_queue.cancel_job(job_id), ensure_ascii=False)
+
+    @mcp.tool()
+    async def m8_batch_cancel(batch_id: str) -> str:
+        """Cancela somente o lote informado e impede novos despachos desse lote."""
+        if job_queue is None:
+            raise RuntimeError("Job queue indisponível")
+        return json.dumps(job_queue.cancel_batch(batch_id), ensure_ascii=False)
 
     return mcp
