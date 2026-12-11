@@ -809,6 +809,8 @@ def extract(p: Plan, cfg: dict) -> Plan:
         use_nvenc = use_nvenc and nvenc_available()
     except Exception:
         use_nvenc = False
+    if not use_nvenc:
+        warn("encoder_used=libx264 gpu_fallback_reason=nvenc_disabled_or_unavailable")
     if use_nvenc:
         enc = ["-c:v", "h264_nvenc", "-profile:v", "high", "-preset", "p4", "-cq", str(cfg["crf"]),
                "-g", "12", "-bf", "2", "-pix_fmt", "yuv420p", "-color_primaries", "bt709",
@@ -859,7 +861,7 @@ def extract(p: Plan, cfg: dict) -> Plan:
         warn(f"trecho {p.rid}: decodificação por hardware falhou, tentando por software")
         proc = run_extract(False)
     if proc.returncode != 0 and use_nvenc:
-        warn(f"trecho {p.rid}: h264_nvenc falhou ({proc.stderr.strip()[:120]}), tentando libx264")
+        warn(f"encoder_used=libx264 gpu_fallback_reason=nvenc_exit_{proc.returncode} trecho={p.rid}")
         enc = ["-c:v", "libx264", "-profile:v", "high", "-preset", cfg["x264_preset"], "-crf", str(cfg["crf"]),
                "-g", "12", "-pix_fmt", "yuv420p", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
                "-color_range", "tv", "-video_track_timescale", str(fps * 1000), "-movflags", "+faststart"]

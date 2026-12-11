@@ -25,6 +25,11 @@ O `ResourceScheduler` admite jobs por pools e orçamento de recursos. O registro
 
 Na produção, `SCHEDULER_VRAM_BUDGET_MB=9500` limita a admissão da RTX 5070 e `SCHEDULER_WEBGL_EXTRA_VRAM_MB=1500` soma à base de 2.000 MB para `webgl-heavy`. A reserva de RAM extra permanece em 2.048 MB e o timeout em 3.600 s. O renderer Windows usa Chromium em hardware, com NVENC quando solicitado. Ele executa em `BelowNormal` com a coleta de memória via `tasklist.exe` desabilitada, quatro chunks globais, até dois renders e um worker interno por chunk. [Estabilização pós-deploy](implementations/plano-008-estabilizacao-pos-deploy.md)
 
+
+## Ingestão de mídia e GPU primeiro
+
+A rede e a normalização têm limites independentes. O downloader usa `nvenc_fast` durante a codificação elegível. Prefere remux para faixas conformes e registra o motivo de fallback para CPU. O perfil padrão limita o menor lado a 1080 pixels para preservar Full HD nas duas orientações. [Política e auditoria de mídia](implementations/plano-009-gpu-first-download-fhd-paralelo.md)
+
 ## Armazenamento
 
 Os projetos em edição ficam HOT no SSD. As transições WARM e COLD são operações explícitas de storage e usam buckets S3 separados quando esse backend está ativo. O staging preserva as categorias de arquivos previstas por tier. As transferências verificam contagem, tamanhos e SHA-256 antes de eliminar a origem prevista pela transição. A hidratação devolve a composição e os arquivos preservados pelo tier de origem. Para originais que ficaram fora do snapshot, o manifesto orienta a conferência dos arquivos reintroduzidos. `purge-total` é a operação destrutiva explícita para remover um projeto de todos os tiers. [Gerenciador de storage](../src/media8_engine/storage_manager.py) · [Implantação S3](implementations/009-acoplamento-s3-rustfs-media8-engine.md)

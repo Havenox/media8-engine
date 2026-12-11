@@ -6,3 +6,4 @@
 - [Estudo de Caso 013 — Fluxo por Projeto, Brand Kits Vivos, `ResourceScheduler` & Lotes em Paralelo (`Plano 007`)](013-fluxo-projetos-brand-kit-vivo-e-scheduler-lote.md)
 - [Implantação do Plano 008](plano-008-implantacao.md)
 - [Estabilização pós-deploy do Plano 008](plano-008-estabilizacao-pos-deploy.md)
+- [Plano 009 · GPU-first e download paralelo](plano-009-gpu-first-download-fhd-paralelo.md)

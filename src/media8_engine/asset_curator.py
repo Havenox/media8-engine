@@ -225,24 +225,9 @@ def encode_broll_gop12(
         in_args.extend(["-t", f"{duration:.3f}"])
 
     vf = f"scale='min({width},iw)':-2:flags=lanczos,fps={fps}"
-    common_tail = ["-an", "-vf", vf]
-    enc_nvenc = ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "18", "-g", "12", "-bf", "2", "-pix_fmt", "yuv420p"]
-    enc_cpu = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-g", "12", "-pix_fmt", "yuv420p"]
+    from media8_engine.video_encode import encode_h264
 
-    def _run(enc: list[str]) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            ["ffmpeg", "-v", "error", "-y", *in_args, *common_tail, *enc, "-movflags", "+faststart", str(dest_path)],
-            capture_output=True,
-            text=True,
-        )
-
-    if settings.media8_use_nvenc:
-        proc = _run(enc_nvenc)
-        if proc.returncode == 0:
-            return
-    proc_cpu = _run(enc_cpu)
-    if proc_cpu.returncode != 0:
-        raise RuntimeError(f"FFmpeg falhou preparando B-roll: {proc_cpu.stderr[-1000:]}")
+    encode_h264(settings, [*in_args, "-an", "-vf", vf], dest_path, gop=12)
 
 
 def prepare_broll_asset(

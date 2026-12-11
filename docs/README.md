@@ -10,3 +10,4 @@
 | [Regras de desenvolvimento e deploy](../AGENTS.md) | Fluxo de contribuição e contratos operacionais |
 | [Inventário da migração](migracao-documental.md) | Destino dos documentos trazidos do Havenox-PC |
 | [Estabilização pós-deploy](implementations/plano-008-estabilizacao-pos-deploy.md) | Renderer Windows, reserva de VRAM e Starter Pack 1.0.1 |
+| [Plano 009](implementations/plano-009-gpu-first-download-fhd-paralelo.md) | GPU-first, Full HD e download paralelo |

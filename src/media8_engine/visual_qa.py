@@ -306,7 +306,7 @@ async def capture_composition(cfg, scheduler, project_id):
             project_hf_dir=root / "hf",
             output_mp4=mp4,
             quality="draft",
-            gpu=False,
+            gpu=cfg.media8_use_nvenc,
         )
 
         def capture(seconds, dest):

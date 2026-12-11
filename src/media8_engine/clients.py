@@ -27,12 +27,14 @@ class DownloaderProxyError(Exception):
         error_code: str,
         detail: str,
         retryable: bool = False,
+        retry_after: str | None = None,
     ) -> None:
         super().__init__(detail)
         self.status_code = status_code
         self.error_code = error_code
         self.detail = detail
         self.retryable = retryable
+        self.retry_after = retry_after
 
 
 def _headers(api_key: str = "", bearer: str = "") -> dict[str, str]:
@@ -392,6 +394,7 @@ def _raise_downloader_error(resp: httpx.Response, raw_body: bytes | None = None)
         error_code=str(payload.get("error_code") or f"HTTP_{resp.status_code}"),
         detail=str(payload.get("detail") or text[:300] or f"Downloader HTTP {resp.status_code}"),
         retryable=bool(payload.get("retryable", False)),
+        retry_after=resp.headers.get("retry-after"),
     )
 
 
@@ -424,16 +427,22 @@ async def open_downloader_stream(
     url: str,
     max_height: int | None = None,
     normalize_h264: bool = True,
+    max_resolution: str | None = None,
+    normalize_mode: str | None = None,
 ) -> tuple[AsyncExitStack, httpx.Response]:
     """Abre stream no m8-media-downloader validando status antes de iniciar repasse."""
     headers = _headers(api_key=settings.downloader_api_key)
     payload: dict[str, Any] = {"url": url, "normalize_h264": normalize_h264}
     if max_height is not None:
         payload["max_height"] = max_height
+    if max_resolution is not None:
+        payload["max_resolution"] = max_resolution
+    if normalize_mode is not None:
+        payload["normalize_mode"] = normalize_mode
 
     stack = AsyncExitStack()
     try:
-        client = await stack.enter_async_context(httpx.AsyncClient(timeout=httpx.Timeout(connect=10.0, read=600.0, write=30.0, pool=10.0)))
+        client = await stack.enter_async_context(httpx.AsyncClient(timeout=httpx.Timeout(connect=10.0, read=950.0, write=30.0, pool=10.0)))
         resp = await stack.enter_async_context(
             client.stream("POST", f"{settings.downloader_url.rstrip('/')}/v1/download", json=payload, headers=headers)
         )

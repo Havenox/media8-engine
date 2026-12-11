@@ -431,7 +431,7 @@ async def install(cfg, scheduler, source, *, render=None):
                         output_mp4=out,
                         fps=24,
                         quality="draft",
-                        gpu=False,
+                        gpu=cfg.media8_use_nvenc,
                         render_profile=doc["render_profile"],
                     )
                     if not out.is_file() or not out.stat().st_size:

@@ -29,3 +29,7 @@
 A [documentação técnica da engine](docs/README.md), incluindo arquitetura, API e MCP, planos, estudos de caso, benchmarks e changelog, pertence a `G:\DEV\Media8\media8-engine\docs\`.
 
 Registre no [Havenox-PC](../../Havenox-PC/README.md) apenas a operação do host: portas, containers, volumes, variáveis de ambiente, backups, save-state e uma entrada resumida em `docs/logs/action-log.md`. Inclua um link para a revisão ou o documento canônico na engine.
+
+## 5. GPU / CUDA / NVENC FIRST
+
+Use GPU/CUDA/NVENC em mídia e IA elegíveis. Execute H.264 com NVENC primeiro e registre `encoder_used` e `gpu_fallback_reason` ao recorrer à CPU. Reserve o pool do scheduler para a operação elegível. Preserve cópia ou remux quando a mídia já atender aos requisitos e mantenha os codecs que preservam alpha.

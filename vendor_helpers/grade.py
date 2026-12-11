@@ -228,6 +228,8 @@ def apply_grade(src: Path, dst: Path, filter_str: str) -> None:
     vf_full = ((hdr + "," if hdr else "") + graded_chain(filter_str)
                + ",setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709")
     use_nvenc = nvenc_available()
+    if not use_nvenc:
+        print("encoder_used=libx264 gpu_fallback_reason=nvenc_not_listed", file=sys.stderr)
     enc = (["-c:v", "h264_nvenc", "-profile:v", "high", "-preset", "p4", "-cq", "18", "-g", "12"]
            if use_nvenc else
            ["-c:v", "libx264", "-profile:v", "high", "-preset", "medium", "-crf", "18", "-g", "12"])
@@ -236,6 +238,7 @@ def apply_grade(src: Path, dst: Path, filter_str: str) -> None:
     dst.parent.mkdir(parents=True, exist_ok=True)
     proc = subprocess.run([*base_cmd, "-vf", vf_full, *enc, *tail], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     if proc.returncode != 0 and use_nvenc:
+        print(f"encoder_used=libx264 gpu_fallback_reason=nvenc_exit_{proc.returncode}", file=sys.stderr)
         proc = subprocess.run([*base_cmd, "-vf", vf_full, "-c:v", "libx264", "-profile:v", "high", "-preset", "medium", "-crf", "18", "-g", "12", *tail],
                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     if proc.returncode != 0:

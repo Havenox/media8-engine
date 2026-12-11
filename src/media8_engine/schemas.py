@@ -119,6 +119,8 @@ class IngestUrlRequest(BaseModel):
     refresh: bool = False
     max_height: int | None = Field(default=None, ge=240, le=2160)
     normalize_h264: bool = True
+    max_resolution: Literal["720p", "1080p", "4k", "2160p", "source"] | None = None
+    normalize_mode: Literal["fast", "light", "edit", "archive", "raw", "project"] | None = None
     prepare_broll: bool = True
 
 

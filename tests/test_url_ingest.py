@@ -202,3 +202,48 @@ def test_mcp_has_20_tools_and_blocks_return_intent(tmp_path: Path) -> None:
 
     tool_fn = next(t for t in asyncio.run(mcp.list_tools()) if t.name == "m8_ingest_url")
     assert "return" in (tool_fn.description or "")
+
+
+def test_ingest_resolution_mode_and_timing_headers(tmp_path, monkeypatch):
+    async def stream(_cfg, **kwargs):
+        assert kwargs["max_resolution"] == "720p"
+        assert kwargs["normalize_mode"] == "light"
+        return AsyncExitStack(), _FakeStreamResp(b"video", {
+            "x-media-extract-download-ms": "80",
+            "x-media-normalize-ms": "15",
+            "x-media-encoder-used": "h264_nvenc",
+        })
+
+    monkeypatch.setattr(clients, "open_downloader_stream", stream)
+    with TestClient(create_app(_make_cfg(tmp_path))) as client:
+        response = client.post("/v1/ingest/url", json={
+            "url": "https://example.org/video.mp4", "intent": "return",
+            "max_resolution": "720p", "normalize_mode": "light",
+        })
+        assert response.status_code == 200 and response.content == b"video"
+        assert response.headers["X-Media-Extract-Download-Ms"] == "80"
+        assert response.headers["X-Media-Normalize-Ms"] == "15"
+        assert response.headers["X-Media-Encoder-Used"] == "h264_nvenc"
+
+
+def test_preprocess_nvenc_first_fallback_under_scheduler(tmp_path, monkeypatch, caplog):
+    from subprocess import CompletedProcess
+    from media8_engine import video_encode
+    from media8_engine.scheduler import ResourceScheduler
+
+    settings = _make_cfg(tmp_path).model_copy(update={"media8_use_nvenc": True})
+    scheduler = ResourceScheduler(tmp_path / "scheduler")
+    encoders = []
+
+    def run(args, **kwargs):
+        encoder = args[args.index("-c:v") + 1]
+        encoders.append(encoder)
+        assert next(iter(scheduler._active_leases.values())).pool == "nvenc_fast"
+        return CompletedProcess(args, int(encoder == "h264_nvenc"), "", "synthetic encoder error")
+
+    monkeypatch.setattr(video_encode.subprocess, "run", run)
+    asyncio.run(video_encode.cutout_window(settings, scheduler, tmp_path / "input.mp4",
+                                          tmp_path / "clip.mp4", 2.0, 3.0))
+    assert encoders == ["h264_nvenc", "libx264"]
+    assert "encoder_used=libx264 gpu_fallback_reason=nvenc_exit_1" in caplog.text
+    assert asyncio.run(scheduler.status())["vram_reserved_mb"] == 0

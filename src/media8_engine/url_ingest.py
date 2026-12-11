@@ -24,6 +24,18 @@ from media8_engine.gpu_lock import GpuLockManager
 from media8_engine.schemas import IngestUrlRequest
 
 _CHUNK_BYTES = 1 << 20
+_METRIC_HEADERS = {
+    "extract_download_ms": ("X-Media-Extract-Download-Ms", int),
+    "queue_ms": ("X-Media-Queue-Ms", int),
+    "normalize_ms": ("X-Media-Normalize-Ms", int),
+    "input_bytes": ("X-Media-Input-Bytes", int),
+    "output_bytes": ("X-Media-Output-Bytes", int),
+    "input_resolution": ("X-Media-Input-Resolution", str),
+    "output_resolution": ("X-Media-Output-Resolution", str),
+    "encoder_used": ("X-Media-Encoder-Used", str),
+    "gpu_fallback_reason": ("X-Media-Gpu-Fallback-Reason", str),
+    "remux_only": ("X-Media-Remux-Only", lambda value: value.lower() == "true"),
+}
 
 
 def _media_headers_dict(headers: Any) -> dict[str, Any]:
@@ -43,6 +55,8 @@ def _media_headers_dict(headers: Any) -> dict[str, Any]:
         "platform": headers.get("x-source-platform") or "generic",
         "title": unquote(title_raw) if title_raw else "media",
         "auth_mode": headers.get("x-auth-mode") or "anonymous",
+        **{key: convert(value) for key, (header, convert) in _METRIC_HEADERS.items()
+           if (value := headers.get(header.lower())) is not None},
     }
 
 
@@ -103,12 +117,21 @@ async def handle_ingest_url(
     if req.intent == "inspect":
         return await clients.inspect_url_via_downloader(settings, url=req.url)
 
+    policy = {}
+    if req.max_resolution is not None:
+        policy["max_resolution"] = req.max_resolution
+    if req.normalize_mode is not None:
+        policy["normalize_mode"] = req.normalize_mode
+    elif req.normalize_h264:
+        policy["normalize_mode"] = "fast" if req.intent in ("return", "save_asset") else "edit"
+
     if req.intent == "return":
         stack, dl_resp = await clients.open_downloader_stream(
             settings,
             url=req.url,
             max_height=req.max_height,
             normalize_h264=req.normalize_h264,
+            **policy,
         )
         meta = _media_headers_dict(dl_resp.headers)
         filename = _safe_mp4_name(req.target_name, meta)
@@ -124,6 +147,9 @@ async def handle_ingest_url(
             "X-Source-Title": quote(str(meta["title"])[:160], safe=""),
             "X-Auth-Mode": str(meta["auth_mode"]),
         }
+        for header, _ in _METRIC_HEADERS.values():
+            if (value := dl_resp.headers.get(header.lower())) is not None:
+                resp_headers[header] = value
         if meta["size_bytes"] is not None:
             resp_headers["Content-Length"] = str(meta["size_bytes"])
 
@@ -143,7 +169,10 @@ async def handle_ingest_url(
         pub = refs.publication(info, req.url)
         root = refs.library_root(settings)
         wanted = refs.options(settings, req.lang, req.ocr, req.stems, req.packaging)
-        variant = {"max_height":req.max_height,"normalize_h264":req.normalize_h264}
+        variant = {"max_height": req.max_height, "normalize_h264": req.normalize_h264}
+        if req.max_resolution is not None:
+            variant["max_resolution"] = req.max_resolution
+        variant.update(policy)
         async with refs.flight(root,"url:"+refs.publication_key(pub)):
             cached = refs.for_publication(root, pub, wanted, variant, req.refresh)
             if cached:
@@ -162,6 +191,7 @@ async def handle_ingest_url(
                     url=req.url,
                     max_height=req.max_height,
                     normalize_h264=req.normalize_h264,
+                    **policy,
                 )
                 meta = _media_headers_dict(dl_resp.headers)
                 try:
@@ -193,6 +223,7 @@ async def handle_ingest_url(
         url=req.url,
         max_height=req.max_height,
         normalize_h264=req.normalize_h264,
+        **policy,
     )
     meta = _media_headers_dict(dl_resp.headers)
     safe_name = _safe_mp4_name(req.target_name, meta)
@@ -237,14 +268,18 @@ async def handle_ingest_url(
         finally:
             await stack.aclose()
 
-        prep_res = await asyncio.to_thread(
-            asset_curator.prepare_broll_asset,
-            settings,
-            project_id,
-            source_path=tmp_mp4,
-            output_name=safe_name,
-            reencode_gop12=req.prepare_broll,
-        )
+        async def prepare():
+            return await asyncio.to_thread(
+                asset_curator.prepare_broll_asset,
+                settings, project_id, source_path=tmp_mp4, output_name=safe_name,
+                reencode_gop12=req.prepare_broll,
+            )
+
+        if req.prepare_broll:
+            async with gpu_lock.hold("media8-engine", "nvenc-fast", "ingest-broll"):
+                prep_res = await prepare()
+        else:
+            prep_res = await prepare()
         _append_provenance(proj, {"intent": "save_asset", "url": req.url, "rel_path": prep_res["rel_path"], "media": meta})
         return {"intent": "save_asset", "url": req.url, "media": meta, **prep_res}
     finally:

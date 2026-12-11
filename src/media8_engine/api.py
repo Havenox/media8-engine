@@ -6,7 +6,6 @@ import asyncio
 import logging
 import secrets
 import shutil
-import subprocess
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Awaitable, Callable
@@ -129,6 +128,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def _downloader_proxy_err(_req: Request, exc: clients.DownloaderProxyError):
         return JSONResponse(
             status_code=exc.status_code,
+            headers={"Retry-After": exc.retry_after} if exc.retry_after else None,
             content={
                 "error_code": exc.error_code,
                 "detail": exc.detail,
@@ -596,13 +596,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             clip_tmp = proj / "derived" / "cutouts" / f".src_{Path(out_name).stem}.mp4"
             clip_tmp.parent.mkdir(parents=True, exist_ok=True)
             try:
-                await asyncio.to_thread(
-                    subprocess.run,
-                    ["ffmpeg", "-v", "error", "-y", "-ss", f"{req.start:.3f}", "-i", str(src), "-t", f"{req.duration:.3f}",
-                     "-c:v", "h264_nvenc" if cfg.media8_use_nvenc else "libx264", "-preset", "p4" if cfg.media8_use_nvenc else "veryfast",
-                     "-an", "-pix_fmt", "yuv420p", str(clip_tmp)],
-                    check=True,
-                )
+                from media8_engine.video_encode import cutout_window
+
+                await cutout_window(cfg, gpu_lock, src, clip_tmp, req.start, req.duration)
                 out_file = proj / "derived" / "cutouts" / out_name
                 res = await clients.cutout_via_bgremover(
                     cfg,
@@ -630,6 +626,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         return await _run_or_enqueue(async_job, batch_id, project_id, "cutout", _work)
 
+    @app.post("/v1/ingest/url", dependencies=[Depends(require_api_key)])
     @app.post("/v1/ingest-url", dependencies=[Depends(require_api_key)])
     async def ingest_url_endpoint(
         req: IngestUrlRequest,

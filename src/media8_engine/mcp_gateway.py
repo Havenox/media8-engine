@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -230,12 +229,9 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         clip_tmp = proj / "derived" / "cutouts" / f".src_{Path(safe_name).stem}.mp4"
         clip_tmp.parent.mkdir(parents=True, exist_ok=True)
         try:
-            subprocess.run(
-                ["ffmpeg", "-v", "error", "-y", "-ss", f"{start:.3f}", "-i", str(src), "-t", f"{duration:.3f}",
-                 "-c:v", "h264_nvenc" if settings.media8_use_nvenc else "libx264", "-preset", "p4" if settings.media8_use_nvenc else "veryfast",
-                 "-an", "-pix_fmt", "yuv420p", str(clip_tmp)],
-                check=True,
-            )
+            from media8_engine.video_encode import cutout_window
+
+            await cutout_window(settings, gpu_lock, src, clip_tmp, start, duration)
             out_webm = proj / "derived" / "cutouts" / safe_name
             res = await clients.cutout_via_bgremover(
                 settings,
@@ -372,6 +368,8 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         lang: str = "en",
         max_height: int | None = None,
         prepare_broll: bool = True,
+        max_resolution: str | None = None,
+        normalize_mode: str | None = None,
     ) -> str:
         """Baixa ou inspeciona vídeo via m8-media-downloader (zero lixo em tmpfs) conforme intent: inspect, rea_analyze, save_inbox, save_reference ou save_asset. Para retorno binário ao PC local use CLI m8 ingest-url --intent return."""
         if intent == "return":
@@ -386,6 +384,8 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
             lang=lang,  # type: ignore[arg-type]
             max_height=max_height,
             prepare_broll=prepare_broll,
+            max_resolution=max_resolution,
+            normalize_mode=normalize_mode,
         )
         res = await url_ingest.handle_ingest_url(settings, gpu_lock, req)
         return json.dumps(res, ensure_ascii=False, indent=2)

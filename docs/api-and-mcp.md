@@ -4,7 +4,7 @@ Catálogo conferido nas declarações de [REST](../src/media8_engine/api.py) e [
 
 `GET /health` é a rota pública de saúde. Quando `API_KEY` está configurada, as rotas `/v1/` exigem `X-API-Key` ou `Authorization: Bearer …`. As rotas administrativas também exigem `X-Admin-Key`. Forneça as chaves pelo ambiente do cliente.
 
-## REST · 61 rotas
+## REST · 62 rotas
 
 | Método | Caminho | Operação | Acesso |
 | --- | --- | --- | --- |
@@ -46,6 +46,7 @@ Catálogo conferido nas declarações de [REST](../src/media8_engine/api.py) e [
 | `POST` | `/v1/projects/{project_id}/assets/slice-broll` | Extrai um trecho para B-roll. | API |
 | `POST` | `/v1/projects/{project_id}/cutout` | Extrai e envia o trecho para recorte de fundo. | API |
 | `POST` | `/v1/ingest-url` | Inspeciona ou importa mídia pelo downloader. | API |
+| `POST` | `/v1/ingest/url` | Alias da rota de ingestão e streaming. | API |
 | `POST` | `/v1/rea/analyze` | Analisa ou reaproveita a referência no REA-Video conforme a compatibilidade. | API |
 | `POST` | `/v1/admin/skills/install` | Instala um pacote de skill versionado. | Admin |
 | `GET` | `/v1/library/skills` | Lista pacotes instalados. | API |
@@ -70,6 +71,10 @@ Catálogo conferido nas declarações de [REST](../src/media8_engine/api.py) e [
 | `POST` | `/v1/projects/{project_id}/render` | Renderiza a revisão, com QA quando solicitada. | API |
 | `POST` | `/v1/projects/{project_id}/qa` | Aplica QA técnica a um render. | API |
 
+
+### Download e normalização
+
+`POST /v1/ingest-url` e seu alias `POST /v1/ingest/url` recebem `max_resolution` e `normalize_mode`. `m8_ingest_url` aceita os mesmos parâmetros para intents de projeto. Em `return`, use a CLI ou HTTP streaming. Os headers `X-Media-*` registram duração das fases, encoder, fallback, remux, bytes e dimensões. O retorno JSON de ingestão por projeto expõe os mesmos campos em `media`. [Política de ingestão](implementations/plano-009-gpu-first-download-fhd-paralelo.md)
 
 ### Inspeção do scheduler e do catálogo
 
@@ -111,7 +116,7 @@ Transporte Streamable HTTP em `/mcp/`. Configure o Bearer da engine no cliente q
 | `m8_project_words` | `project_id, start?, end?, source?` | Retorna palavras com timestamps (onda ou whisperx) e pontos de corte do projeto. |
 | `m8_brand_kits_list` | — | Lista os Brand Kits disponíveis em library/brand-kits/ com cores e herança. |
 | `m8_sfx_types_list` | — | Lista os 21 tipos de SFX suportados por plano_sfx e trilhas musicais disponíveis. |
-| `m8_ingest_url` | `url, intent?, project_id?, target_name?, subdir?, overwrite?, lang?, max_height?, prepare_broll?` | Baixa ou inspeciona vídeo via m8-media-downloader (zero lixo em tmpfs) conforme intent: inspect, rea_analyze, save_inbox, save_reference ou save_asset. Para retorno binário ao PC local use CLI m8 ingest-url --intent return. |
+| `m8_ingest_url` | `url, intent?, project_id?, target_name?, subdir?, overwrite?, lang?, max_height?, prepare_broll?, max_resolution?, normalize_mode?` | Baixa ou inspeciona vídeo via m8-media-downloader (zero lixo em tmpfs) conforme intent: inspect, rea_analyze, save_inbox, save_reference ou save_asset. Para retorno binário ao PC local use CLI m8 ingest-url --intent return. |
 | `m8_brand_kit_save` | `kit_id, name?, version?, identity_tokens?, editorial_defaults?, inherits?, colors?, fonts?, rules?, grade_preset?, editorial_directives?, avoid_rules?, reference_sources?, source_project?, reason?, overwrite?` | Cria e persiste um novo Brand Kit reutilizável em library/brand-kits/ com versionamento. |
 | `m8_brand_kit_evolve` | `kit_id, reason, identity_tokens?, editorial_defaults?, colors?, fonts?, rules?, add_editorial_directives?, add_avoid_rules?, source_project?` | Evolui incrementalmente um Brand Kit existente com preferências aprendidas, incrementando versão e changelog. |
 | `m8_project_feedback_log` | `project_id, note?, scope?, rule_patch?, add_editorial_directives?, add_avoid_rules?, apply_override?, promote_to_brand_kit?` | Registra ajuste da rodada em feedback_log.jsonl (aplicando override e/ou promovendo ao Brand Kit) ou consulta histórico quando note for omitido. |
