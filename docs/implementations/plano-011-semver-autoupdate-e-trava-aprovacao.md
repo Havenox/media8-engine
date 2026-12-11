@@ -29,3 +29,11 @@ python m8.py render demo --quality delivery --visual-qa-mode autopilot --autopil
 Em `M8_AUTO_UPDATE=off`, `check` informa as versões e a compatibilidade. Em `notify`, padrão, o comando usa cache de cinco minutos e informa se existe atualização compatível. Em `on`, aplica também a atualização segura. Releia a skill quando `reload_skills` for verdadeiro.
 
 [Arquitetura](../architecture.md) · [API e MCP](../api-and-mcp.md)
+
+## Aceite de produção
+
+A engine `3759df4` foi implantada em 11/12/2026, às 05h17 no horário de São Paulo. A liberação confirmou zero jobs, renders e chunks ativos. O build usou a revisão publicada e instalou o pacote `media8-engine==1.0.0`. O `health` confirmou `engine_version=1.0.0` e `min_client_version=1.0.0`. Somente depois foi publicado o cliente `0a3edd2` com ambos os campos de versão em `1.0.0`. O comando de atualização contra o remoto devolveu `up_to_date`.
+
+A suíte passou 106 testes no container da engine e 20 no cliente. Os testes cobriram mudança na fila, conflito por hash, bloqueios de autopilot e atualização com Git local. Em produção, um projeto efêmero confirmou `approval_required` em REST e MCP, `approval_stale` após edição de HTML, `autopilot_authorization_required` e `visual_qa_required`. O fixture foi removido e os seis satélites estavam disponíveis.
+
+A tag `m8-media8-engine:rollback-pre-plano011` guarda a imagem anterior `f6b87df83dbf`. A cópia do código vinculado à imagem anterior e do SQLite ficou no backup `plano-011-20261211-051723`.
