@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "media8-engine"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Orquestrador proprietário de produção de vídeos (wave-cutter, asset-curator, scene-builder, qa-gate, storage-manager, gpu-lock e Gateway MCP) — Havenox-PC"
 requires-python = ">=3.11"
 dependencies = [
@@ -25,6 +25,9 @@ dev = ["pytest>=8.0"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.dynamic]
+version = {attr = "media8_engine.ENGINE_VERSION"}
 
 [tool.setuptools.package-data]
 media8_engine = ["seed/edit-presets/*/*.json", "seed/vendor/*"]

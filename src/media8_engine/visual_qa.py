@@ -13,6 +13,7 @@ from PIL import Image, ImageDraw
 from pydantic import Field
 
 from . import edit_presets as store
+from .composition import composition_hash
 from .editorial_schema import Closed, asset, check
 from .recipe import publication
 from .ref_profiles import sha
@@ -64,6 +65,8 @@ def register(root, kind, files, **metadata):
         "files": paths,
         **metadata,
     }
+    if kind == "composition" and "composition_hash" not in record:
+        record["composition_hash"] = composition_hash(root)
     record["sha256"] = hashlib.sha256(
         json.dumps(paths, sort_keys=True).encode()
     ).hexdigest()
@@ -75,7 +78,10 @@ def register(root, kind, files, **metadata):
 
 
 def report(cfg, project_id):
-    root = project(cfg, project_id)
+    return _report(project(cfg, project_id))
+
+
+def _report(root):
     data = state(root)
     n = revision(root)
     artifacts = [r for r in data["artifacts"].values() if r["revision"] == n]
@@ -222,7 +228,7 @@ def checkpoints(spec, events, duration, caption_time=None):
     return result
 
 
-def contact_sheet(root, markers, capture):
+def contact_sheet(root, markers, capture, *, expected_hash=None):
     directory = root / "recipe/visual-qa" / str(revision(root)) / uuid4().hex
     directory.mkdir(parents=True)
     sheet = Image.new("RGB", (600, ((len(markers) + 2) // 3) * 148), "#10141c")
@@ -240,17 +246,23 @@ def contact_sheet(root, markers, capture):
     path = directory / "contact-sheet.png"
     sheet.save(path)
     files["sheet"] = path
-    return register(root, "composition", files, timestamps=markers)
+    current_hash = composition_hash(root)
+    if expected_hash is not None and current_hash != expected_hash:
+        raise ValueError("Composição mudou durante a captura")
+    return register(root, "composition", files, timestamps=markers, composition_hash=current_hash)
 
 
-async def gate(cfg, project_id, mode):
-    if mode not in ("review", "autopilot"):
-        raise ValueError("Modo de QA visual inválido")
-    root = project(cfg, project_id)
-    current = report(cfg, project_id)
+COMPOSITION_MISSING = "Composição sem evidência de legibilidade para o hash atual"
+
+
+def pending_checks(root, expected_hash):
+    current = _report(root)
     pending = []
-    if not any(a["checkpoint"] == "composition" for a in current["artifacts"]):
-        pending.append("Composição sem evidência de legibilidade")
+    if not any(
+        a["checkpoint"] == "composition" and a.get("composition_hash") == expected_hash
+        for a in current["artifacts"]
+    ):
+        pending.append(COMPOSITION_MISSING)
     for a in current["artifacts"]:
         decision = current["verdicts"].get(a["id"], {})
         if (
@@ -263,6 +275,15 @@ async def gate(cfg, project_id, mode):
             )
         ):
             pending.append(a["id"])
+    return pending
+
+
+async def gate(cfg, project_id, mode, expected_hash=None):
+    if mode not in ("review", "autopilot"):
+        raise ValueError("Modo de QA visual inválido")
+    root = project(cfg, project_id)
+    expected_hash = expected_hash or composition_hash(root)
+    pending = pending_checks(root, expected_hash)
     if pending and mode == "autopilot" and cfg.visual_qa_hook_url:
         headers = (
             {"Authorization": "Bearer " + cfg.visual_qa_hook_token}
@@ -272,19 +293,13 @@ async def gate(cfg, project_id, mode):
         async with httpx.AsyncClient(timeout=45) as client:
             response = await client.post(
                 cfg.visual_qa_hook_url,
-                json={"project_id": project_id, **current},
+                json={"project_id": project_id, **report(cfg, project_id)},
                 headers=headers,
             )
             response.raise_for_status()
             for item in response.json()["verdicts"]:
                 verdict(cfg, project_id, item)
-        current = report(cfg, project_id)
-        pending = [
-            x
-            for x in pending
-            if current["verdicts"].get(x, {}).get("outcome") != "approved"
-            or current["revision"] != current["verdicts"].get(x, {}).get("revision")
-        ]
+        pending = pending_checks(root, expected_hash)
     if pending and mode == "autopilot":
         raise ValueError("QA visual requer revisão humana: " + ", ".join(pending))
     return pending
@@ -298,6 +313,7 @@ async def capture_composition(cfg, scheduler, project_id):
     root = project(cfg, project_id)
     markers = store.read(root / "recipe/visual-checkpoints.json")
     expected = revision(root)
+    expected_hash = await asyncio.to_thread(composition_hash, root)
     with TemporaryDirectory() as temp:
         mp4 = Path(temp) / "inspection.mp4"
         await clients.render_project_via_hf(
@@ -330,4 +346,4 @@ async def capture_composition(cfg, scheduler, project_id):
 
         if revision(root) != expected:
             raise ValueError("Receita mudou durante a captura")
-        return await asyncio.to_thread(contact_sheet, root, markers, capture)
+        return await asyncio.to_thread(contact_sheet, root, markers, capture, expected_hash=expected_hash)

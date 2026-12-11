@@ -268,6 +268,7 @@ async def render_project_via_hf(
     fps: float | None = None,
     gpu: bool = True,
     render_profile: str | None = None,
+    before_dispatch=None,
 ) -> dict[str, Any]:
     """Dispara render direto no hf-renderer (:9847) sob GPU Lock e salva em output_mp4 via streaming."""
     from .gsap_asset import validate_render
@@ -367,6 +368,8 @@ async def render_project_via_hf(
                 raise
 
     async with gpu_lock.hold(owner="media8-engine", service="hf-renderer", operation=f"render:{project_hf_dir.parent.name}", **lease_options):
+        if before_dispatch is not None:
+            await before_dispatch()
         # Manter a reserva durante o encerramento real do stream quando o chamador cancela.
         task=asyncio.create_task(capture())
         try:

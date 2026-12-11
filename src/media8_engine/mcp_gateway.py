@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any
+from typing import Literal
 
+from fastapi import HTTPException
 from mcp.server.mcpserver import MCPServer
 
 from media8_engine import asset_curator, brand_kits, camera_captions, clients, qa_gate, scene_builder, storage_manager, transfer, url_ingest, wave_cutter
 from media8_engine.config import Settings
-from . import edit_presets, rea_series
+from . import edit_presets, rea_series, render_approval
 from media8_engine.gpu_lock import GpuLockManager, inspect_gpu, inspect_runtime_caps
 from media8_engine.job_queue import EngineJobQueue
 from media8_engine.schemas import IngestUrlRequest
@@ -281,22 +283,48 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         return json.dumps(res, ensure_ascii=False, indent=2)
 
     @mcp.tool()
+    def m8_project_approve(
+        project_id: str, composition_hash: str, approval_note: str,
+        approved_by: str = "editor", acknowledge_qa_warnings: bool = False,
+    ) -> str:
+        """Registra a aprovação expressa pelo editor para a composição que ele revisou."""
+        request = render_approval.ApprovalRequest(
+            composition_hash=composition_hash, approval_note=approval_note,
+            approved_by=approved_by, acknowledge_qa_warnings=acknowledge_qa_warnings,
+        )
+        try:
+            return json.dumps(render_approval.approve(settings, project_id, request), ensure_ascii=False)
+        except HTTPException as exc:
+            return json.dumps({"status_code": exc.status_code, "detail": exc.detail}, ensure_ascii=False)
+
+    @mcp.tool()
     async def m8_render_and_qa(
         project_id: str,
-        quality: str = "delivery",
+        quality: Literal["draft", "standard", "delivery", "high"] = "delivery",
         output_name: str = "final.mp4",
         soundtrack_path: str | None = None,
         run_qa: bool = True,
-        visual_qa_mode: str = "review",
+        visual_qa_mode: Literal["review", "autopilot"] = "review",
+        autopilot_authorized: bool = False,
+        authorization_note: str | None = None,
         async_job: bool = False,
         batch_id: str | None = None,
     ) -> str:
         """Renderiza no hf-renderer GPU (:9847), aplica mixagem (-14 LUFS) opcional e valida via qa-gate. Com async_job=True retorna job_id imediato."""
-        proj = settings.projects_dir / project_id
+        from . import visual_qa
+        proj = visual_qa.project(settings, project_id)
+        try:
+            expected, alerts = await render_approval.prepare(
+                settings, project_id, quality=quality, mode=visual_qa_mode,
+                authorized=autopilot_authorized, note=authorization_note,
+            )
+        except HTTPException as exc:
+            return json.dumps({"status_code": exc.status_code, "detail": exc.detail}, ensure_ascii=False)
+
+        async def before_dispatch():
+            await render_approval.revalidate(settings, project_id, expected, mode=visual_qa_mode)
 
         async def _work() -> dict[str, Any]:
-            from . import visual_qa
-            alerts=await visual_qa.gate(settings,project_id,visual_qa_mode)
             raw_out = proj / "renders" / f"raw_{output_name}"
             render_res = await clients.render_project_via_hf(
                 settings,
@@ -305,6 +333,7 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
                 output_mp4=raw_out,
                 quality=quality,
                 gpu=True,
+                **({"before_dispatch": before_dispatch} if expected else {}),
             )
             final_out = proj / "renders" / output_name
             if soundtrack_path:
@@ -316,17 +345,22 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
             if run_qa:
                 async with gpu_lock.hold(owner="mcp", service="media8-qa", operation=f"portao:{project_id}"):
                     qa_res = qa_gate.run_portao_qa(settings, project_id, video_path=final_out)
-            return {"render": render_res, "final_mp4": str(final_out), "qa": qa_res,"visual_qa_alerts":alerts}
+            return {"render": render_res, "final_mp4": str(final_out), "qa": qa_res,
+                    "visual_qa_alerts": alerts, **(expected or {})}
 
         if async_job and job_queue is not None:
             return json.dumps(
-                job_queue.submit_async(
-                    _work, project_id=project_id, operation="render", batch_id=batch_id, requires_resource=True,
-                ),
+                {**job_queue.submit_async(
+                    _work, project_id=project_id, operation="render", batch_id=batch_id,
+                    requires_resource=True, initial_progress=expected,
+                ), **(expected or {})},
                 ensure_ascii=False,
                 indent=2,
             )
-        return json.dumps(await _work(), ensure_ascii=False, indent=2)
+        try:
+            return json.dumps(await _work(), ensure_ascii=False, indent=2)
+        except HTTPException as exc:
+            return json.dumps({"status_code": exc.status_code, "detail": exc.detail}, ensure_ascii=False)
 
     @mcp.tool()
     def m8_storage_transition(project_id: str, target_tier: str, keep_renders_in_cold: bool = True) -> str:

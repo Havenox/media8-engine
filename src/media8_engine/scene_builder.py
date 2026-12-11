@@ -171,6 +171,8 @@ def compile_project_scenes(settings: Settings, project_id: str, spec: dict[str, 
         if archived:
             preserve_output(project, archived)
             result["preserved_legacy_output"] = True
+        from .composition import composition_hash
+        result["composition_hash"] = composition_hash(project)
         return result
 
 

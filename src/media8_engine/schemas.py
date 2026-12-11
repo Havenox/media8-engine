@@ -81,6 +81,8 @@ class SceneCompileRequest(BaseModel):
 
 class RenderRequest(BaseModel):
     visual_qa_mode: Literal["review","autopilot"] = "review"
+    autopilot_authorized: bool = False
+    authorization_note: str | None = Field(default=None, max_length=4000)
     quality: Literal["draft", "standard", "delivery", "high"] = "delivery"
     fps: float | None = Field(default=None, gt=0)
     gpu: bool = True

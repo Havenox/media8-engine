@@ -16,6 +16,8 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from media8_engine import (
     __version__,
+    ENGINE_VERSION,
+    MIN_CLIENT_VERSION,
     asset_curator,
     brand_kits,
     edit_presets,
@@ -25,6 +27,7 @@ from media8_engine import (
     clients,
     qa_gate,
     rea_series,
+    render_approval,
     scene_builder,
     storage_manager,
     transfer,
@@ -208,6 +211,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {
             "status": "ok",
             "version": __version__,
+            "engine_version": ENGINE_VERSION,
+            "min_client_version": MIN_CLIENT_VERSION,
             "gpu": inspect_gpu(),
             "capabilities": inspect_runtime_caps(),
             "gpu_lock": await gpu_lock.status(),
@@ -854,6 +859,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def visual_capture(project_id: str):
         return await visual_qa.capture_composition(cfg,gpu_lock,project_id)
 
+    @app.get("/v1/projects/{project_id}/approve", dependencies=[Depends(require_api_key)])
+    def approval_status(project_id: str):
+        _validate_id(project_id)
+        return render_approval.identity(cfg, project_id)
+
+    @app.post("/v1/projects/{project_id}/approve", dependencies=[Depends(require_api_key)])
+    def approve_project(project_id: str, req: render_approval.ApprovalRequest):
+        _validate_id(project_id)
+        return render_approval.approve(cfg, project_id, req)
+
     @app.post("/v1/projects/{project_id}/render", dependencies=[Depends(require_api_key)])
     async def render_project(
         project_id: str,
@@ -863,15 +878,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ):
         _validate_id(project_id)
         proj = cfg.projects_dir / project_id
+        expected, visual_alerts = await render_approval.prepare(
+            cfg, project_id, quality=req.quality, mode=req.visual_qa_mode,
+            authorized=req.autopilot_authorized, note=req.authorization_note,
+        )
+
+        async def before_dispatch():
+            await render_approval.revalidate(cfg, project_id, expected, mode=req.visual_qa_mode)
 
         async def _work():
             raw_out = proj / "renders" / f"raw_{req.output_name}"
-            try:
-                visual_alerts=await visual_qa.gate(cfg,project_id,req.visual_qa_mode)
-            except ValueError as exc:
-                raise HTTPException(409,str(exc)) from exc
             render_res = await clients.render_project_via_hf(
-                cfg, gpu_lock, project_hf_dir=proj / "hf", output_mp4=raw_out, quality=req.quality, fps=req.fps, gpu=req.gpu
+                cfg, gpu_lock, project_hf_dir=proj / "hf", output_mp4=raw_out, quality=req.quality, fps=req.fps, gpu=req.gpu,
+                **({"before_dispatch": before_dispatch} if expected else {}),
             )
             final_out = proj / "renders" / req.output_name
             if req.soundtrack_path:
@@ -883,8 +902,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if req.run_qa:
                 async with gpu_lock.hold(owner="http", service="media8-qa", operation=f"portao:{project_id}"):
                     qa_res = await asyncio.to_thread(qa_gate.run_portao_qa, cfg, project_id, video_path=final_out)
-            return {"render": render_res, "final_mp4": str(final_out), "qa": qa_res,"visual_qa_alerts":visual_alerts}
+            return {"render": render_res, "final_mp4": str(final_out), "qa": qa_res,
+                    "visual_qa_alerts": visual_alerts, **(expected or {})}
 
+        if async_job and expected:
+            ticket = job_queue.submit_async(_work, project_id=project_id, operation="render",
+                                            batch_id=batch_id, requires_resource=True, initial_progress=expected)
+            return JSONResponse(status_code=202, content={**ticket, **expected})
         return await _run_or_enqueue(async_job, batch_id, project_id, "render", _work)
 
     @app.post("/v1/projects/{project_id}/qa", dependencies=[Depends(require_api_key)])

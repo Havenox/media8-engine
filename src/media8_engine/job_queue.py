@@ -155,6 +155,8 @@ class EngineJobQueue:
         result["result"] = json.loads(raw) if raw else None
         progress = result.pop("progress_json")
         result["progress"] = json.loads(progress) if progress else None
+        if result["operation"] == "render" and result["progress"]:
+            result.update(result["progress"])
         return result
 
     def _transition(
@@ -188,6 +190,7 @@ class EngineJobQueue:
         operation: str,
         batch_id: str | None = None,
         requires_resource: bool = False,
+        initial_progress: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         job_id = uuid.uuid4().hex[:12]
         now = time.time()
@@ -198,10 +201,11 @@ class EngineJobQueue:
                 raise HTTPException(status_code=409, detail=f"Lote cancelado: {batch_id}")
             conn.execute(
                 """
-                INSERT INTO engine_jobs (job_id, batch_id, project_id, operation, status, stage, created_at, phase_at)
-                VALUES (?, ?, ?, ?, 'queued', 'queued', ?, ?)
+                INSERT INTO engine_jobs (job_id, batch_id, project_id, operation, status, stage, created_at, phase_at, progress_json)
+                VALUES (?, ?, ?, ?, 'queued', 'queued', ?, ?, ?)
                 """,
-                (job_id, batch_id, project_id, operation, now, now),
+                (job_id, batch_id, project_id, operation, now, now,
+                 json.dumps(initial_progress) if initial_progress else None),
             )
 
         execution = JobExecution(self, job_id)
@@ -218,12 +222,15 @@ class EngineJobQueue:
             except asyncio.CancelledError:
                 self._transition(job_id, "cancelled", error="Execução interrompida")
             except Exception as exc:
+                detail = None
                 if isinstance(exc, HTTPException):
                     error = f"HTTP {exc.status_code}: {exc.detail}"
+                    if isinstance(exc.detail, dict):
+                        detail = {"status_code": exc.status_code, **exc.detail}
                 else:
                     logger.exception("Falha no job %s (%s)", job_id, operation)
                     error = f"{getattr(exc, 'error_code', None) or type(exc).__name__}: {exc}"
-                self._transition(job_id, "failed", error=error)
+                self._transition(job_id, "failed", error=error, result=detail)
             finally:
                 current_job.reset(token)
 
