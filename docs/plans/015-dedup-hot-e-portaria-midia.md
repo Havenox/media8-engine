@@ -2,7 +2,7 @@
 
 Investigação registrada em 12 de dezembro de 2026, a partir da engine 1.4.1 (`909cce9`) e do cliente 1.1.2 (`c035060`).
 
-O **Plano 015A** foi implantado com a engine `1.5.0`. O cliente `1.2.0` segue a publicação da engine. A próxima fase é o **Plano 015B**, para normalização da Portaria de Mídia. A ingestão de Drive pertence ao Plano 016 e o pool HOT do 015C está engavetado. [Implementação e auditoria do 015A](../implementations/plano-015a-dedup-hot-e-preflight.md)
+O **Plano 015A** foi implantado com a engine `1.5.0` e o cliente `1.2.0`. O **Plano 015B** tem candidata `1.6.0` da engine e `1.3.0` do cliente. As provas e o estado da comutação estão no registro de implementação. A ingestão de Drive pertence ao Plano 016 e o pool HOT do 015C está engavetado. [Implementação do 015A](../implementations/plano-015a-dedup-hot-e-preflight.md) · [Implementação do 015B](../implementations/plano-015b-portaria-de-midia.md)
 
 ## Decisão proposta
 

@@ -14,3 +14,4 @@
 - [Plano 013B · Checkpoints diretos e renderer](plano-013b-checkpoints-diretos-e-renderer.md)
 - [Plano 014 · WARM fiel e CAS](plano-014-storage-warm-fiel-e-cas.md)
 - [Plano 015A · Deduplicação HOT e preflight](plano-015a-dedup-hot-e-preflight.md)
+- [Plano 015B · Portaria de Mídia](plano-015b-portaria-de-midia.md)

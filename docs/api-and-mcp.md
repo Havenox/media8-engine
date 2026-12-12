@@ -86,20 +86,24 @@ Desde a `1.4.0`, as rotas de tier e os comandos atuais aceitam projetos S3 v1 e 
 
 ### Preflight e recibo de mídia
 
-Inicialize ou restaure o projeto para HOT. Envie `role` (`inbox`, `asset`, `reference` ou `recipe`), `size_bytes`, `sha256` e `filename` ou `target_rel`. O caminho em `target_rel` é relativo ao projeto. `overwrite` tem valor padrão `false`. `idempotency_key` é opcional, e a identidade estável vem do projeto, papel, tamanho e SHA-256.
+Inicialize ou restaure o projeto para HOT. Envie `role` (`inbox`, `asset`, `reference` ou `recipe`), `size_bytes` e `sha256` da fonte, e `filename` ou `target_rel`. O caminho em `target_rel` é relativo ao projeto. `overwrite` tem valor padrão `false`. `idempotency_key` é opcional. Repita no upload as opções de Portaria do preflight.
 
 | Resultado | Contrato |
 | --- | --- |
 | `200 reused` | O índice contém uma identidade confirmada e o tamanho e SHA-256 atuais do arquivo conferem. O recibo inclui `stored_path`, que pode indicar um nome diferente do solicitado. |
-| `200 upload_required` | O destino e o espaço disponível passaram na conferência. A resposta informa `target`, `subdir`, `filename`, tamanho, SHA e caminho planejado. O upload repete os controles de destino e integridade. |
+| `200 upload_required` | O destino e o espaço disponível passaram na conferência. A resposta informa `target`, `subdir`, `filename`, tamanho, SHA e caminho inicial. Na primeira entrada, o caminho final depende do conteúdo. O upload revalida o destino. |
 | `409 destination_conflict` | `detail` inclui `stored_path` e `stored_sha256` do arquivo em conflito. A substituição de um destino ocupado tem prioridade com `overwrite=true`. Projetos em WARM ou COLD também retornam `409`. |
 | `404`, `413`, `507` | Projeto inexistente, limite de upload excedido ou espaço insuficiente, respectivamente. |
 
-`upload` e `upload-raw` mantêm os campos anteriores e acrescentam `stored_path`, `original_sha256`, `stored_sha256`, `role`, `reused` e `action`. Use o `stored_path` retornado para referências em receitas, mesmo quando o nome pedido for outro. O render REST/MCP aceita `retain_intermediate=true` para preservar o bruto quando houver mixagem. [Plano 015A](implementations/plano-015a-dedup-hot-e-preflight.md)
+`upload` e `upload-raw` aceitam `normalize=auto|off` e `ref_resolution=720p|1080p`. O padrão é `auto` com referência até 720p. `normalize=off` guarda os bytes recebidos e devolve `action=bypass`. Para autorizar a redução de precisão de um bruto marcado BT.709, passe `allow_sdr_master_transcode=true`. A proteção de HDR e Log continua vigente.
+
+Use sempre o `stored_path` do recibo na receita, inclusive para stock e imagens geradas. O recibo traz SHA-256 e tamanho original e final, `bytes_saved`, `action` (`pass_through`, `remux`, `transcode` ou `bypass`) e, quando aplicável, `planned_action`, `master_preserved`, `color_profile`, `has_alpha`, `encoder_used` e `gpu_fallback_reason`. O render REST/MCP aceita `retain_intermediate=true` para preservar o bruto quando houver mixagem. [Plano 015B](implementations/plano-015b-portaria-de-midia.md)
 
 ### Download e normalização
 
-`POST /v1/ingest-url` e seu alias `POST /v1/ingest/url` recebem `max_resolution` e `normalize_mode`. `m8_ingest_url` aceita os mesmos parâmetros para intents de projeto. Em `return`, use a CLI ou HTTP streaming. Os headers `X-Media-*` registram duração das fases, encoder, fallback, remux, bytes e dimensões. O retorno JSON de ingestão por projeto expõe os mesmos campos em `media`. [Política de ingestão](implementations/plano-009-gpu-first-download-fhd-paralelo.md)
+`POST /v1/ingest-url`, seu alias `POST /v1/ingest/url` e `m8_ingest_url` usam a Portaria nos intents `save_inbox`, `save_reference` e `save_asset`. O JSON inclui os campos do recibo e os metadados do downloader em `media`. Use `normalize` para estes intents e `ref_resolution` para `save_reference`. A engine solicita a resolução de origem ao downloader, com encode desabilitado. `normalize=off` recusa uma variante que o satélite reporta como alterada. Para garantir identidade com uma mídia já em disco, use upload direto.
+
+`return` mantém o streaming binário e os headers `X-Media-*`. Use `max_resolution` e `normalize_mode` em `return` ou `rea_analyze`. A CLI `download-batch` mantém o perfil e o comportamento do Plano 009. [Política de ingestão](implementations/plano-009-gpu-first-download-fhd-paralelo.md)
 
 ### Inspeção do scheduler e do catálogo
 
@@ -139,11 +143,11 @@ Transporte Streamable HTTP em `/mcp/`. Configure o Bearer da engine no cliente q
 | `m8_wave_cut_and_grade` | `project_id, edl_manual, grade?, limiar?` | Executa corte na onda (<0,25s), render NVENC (-g 12), color grading e detecção facial YuNet. |
 | `m8_rea_analyze_reference` | `server_path?, project_id?, rel_path?, lang?` | Executa engenharia reversa de um vídeo de referência no rea-video (:8785) via server_path ou project_id+rel_path. |
 | `m8_assets_contact_sheet` | `project_id` | Indexa inbox/ por sha256 e gera contact_sheet.jpg compacta para decisão semântica do agente. |
-| `m8_assets_slice_broll` | `project_id, source_rel, start, duration, output_name` | Extrai B-roll contínuo em h264_nvenc para derived/brolls/ e hf/assets/stock/. |
+| `m8_assets_slice_broll` | `project_id, source_rel, start, duration, output_name` | Extrai B-roll contínuo em H.264 NVENC para `hf/assets/stock/`. |
 | `m8_cutout_25d` | `project_id, start, duration, output_name, source_rel?, mode?, prompts?, exclude_prompts?, feather_px?, morph_close_px?, fill_holes_max_area?` | Fatia janela exata do vídeo e envia ao background-remover (:8765) com a seleção de máscara da receita. |
 | `m8_scene_compile_hyperframes` | `project_id, spec, force_unlocked_only?` | Compila cenas HTML/GSAP em 3 camadas (edit-preset + Brand-Kit + overrides) preservando cenas locked. |
 | `m8_project_approve` | `project_id, composition_hash, approval_note, approved_by?, acknowledge_qa_warnings?` | Registra o aval que o editor deu no chat para a revisão. |
-| `m8_render_and_qa` | `project_id, quality?, output_name?, soundtrack_path?, run_qa?, visual_qa_mode?, autopilot_authorized?, authorization_note?, async_job?, batch_id?` | Renderiza no hf-renderer GPU (:9847), aplica mixagem (-14 LUFS) opcional e valida via qa-gate. Com async_job=True retorna job_id imediato. |
+| `m8_render_and_qa` | `project_id, quality?, output_name?, soundtrack_path?, run_qa?, visual_qa_mode?, autopilot_authorized?, authorization_note?, async_job?, batch_id?, retain_intermediate?` | Renderiza no hf-renderer GPU, aplica mixagem opcional (-14 LUFS) e valida via qa-gate. `retain_intermediate=true` guarda o bruto quando houver mixagem. |
 | `m8_storage_transition` | `project_id, target_tier, keep_renders_in_cold?` | Move explicitamente o projeto entre HOT, WARM e COLD. Em S3, WARM v2 preserva 100% da árvore visível do projeto, incluindo inbox/, inbox/references/, hf/, derived/, renders/, recipe/ e diretórios vazios. Usa CAS SHA-256 e bundle Zstd 3, com verificação integral antes de liberar o SSD. WARM v2 → HOT restaura a árvore e retém a geração para rollback. COLD v2 guarda recipe/ e, por padrão, os renders em cold.tar.zst com seus caminhos relativos preservados. Com keep_renders_in_cold=False, guarda só recipe/. |
 | `m8_storage_hydrate_check` | `project_id` | Confere os originais esperados pelo manifesto disponível, principalmente em COLD ou snapshots S3 legados v1. Use o resultado para orientar a reidratação manual. WARM v2 preserva integralmente o inbox/ visível e o restaura ao voltar para HOT. |
 | `m8_purge_total` | `project_id, confirm, confirm_slug` | Apaga 100% do projeto. Requer confirm=True e confirm_slug == project_id. |
@@ -151,7 +155,7 @@ Transporte Streamable HTTP em `/mcp/`. Configure o Bearer da engine no cliente q
 | `m8_project_words` | `project_id, start?, end?, source?` | Retorna palavras com timestamps (onda ou whisperx) e pontos de corte do projeto. |
 | `m8_brand_kits_list` | — | Lista os Brand Kits disponíveis em library/brand-kits/ com cores e herança. |
 | `m8_sfx_types_list` | — | Lista os 21 tipos de SFX suportados por plano_sfx e trilhas musicais disponíveis. |
-| `m8_ingest_url` | `url, intent?, project_id?, target_name?, subdir?, overwrite?, lang?, max_height?, prepare_broll?, max_resolution?, normalize_mode?` | Baixa ou inspeciona vídeo via m8-media-downloader (zero lixo em tmpfs) conforme intent: inspect, rea_analyze, save_inbox, save_reference ou save_asset. Para retorno binário ao PC local use CLI m8 ingest-url --intent return. |
+| `m8_ingest_url` | `url, intent?, project_id?, target_name?, subdir?, overwrite?, lang?, max_height?, prepare_broll?, max_resolution?, normalize_mode?, normalize?, ref_resolution?` | Inspeciona, analisa ou salva mídia no projeto. Use `stored_path` na receita. Para retorno binário use `m8 ingest-url --intent return` na CLI. |
 | `m8_brand_kit_save` | `kit_id, name?, version?, identity_tokens?, editorial_defaults?, inherits?, colors?, fonts?, rules?, grade_preset?, editorial_directives?, avoid_rules?, reference_sources?, source_project?, reason?, overwrite?` | Cria e persiste um novo Brand Kit reutilizável em library/brand-kits/ com versionamento. |
 | `m8_brand_kit_evolve` | `kit_id, reason, identity_tokens?, editorial_defaults?, colors?, fonts?, rules?, add_editorial_directives?, add_avoid_rules?, source_project?` | Evolui incrementalmente um Brand Kit existente com preferências aprendidas, incrementando versão e changelog. |
 | `m8_project_feedback_log` | `project_id, note?, scope?, rule_patch?, add_editorial_directives?, add_avoid_rules?, apply_override?, promote_to_brand_kit?` | Registra ajuste da rodada em feedback_log.jsonl (aplicando override e/ou promovendo ao Brand Kit) ou consulta histórico quando note for omitido. |
