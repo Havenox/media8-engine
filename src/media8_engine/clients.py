@@ -7,6 +7,7 @@ import asyncio
 import hashlib
 import json
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,39 @@ import httpx
 from media8_engine.config import Settings
 from media8_engine.gpu_lock import GpuLockManager
 from media8_engine.job_queue import report_job_stage
+
+
+_PRODUCER_EVENT_LIMIT = 64
+_PRODUCER_TIMINGS = (
+    "compileOnlyMs", "browserProbeMs", "compileMs", "videoExtractMs", "audioProcessMs",
+    "captureMs", "captureFrameMs", "captureSetupMs", "encodeMs", "encoderDrainWaitMs", "assembleMs",
+)
+_PRODUCER_EVENTS = frozenset({
+    "compile", "browser_probe", "video_extract", "audio_process", "capture_disk",
+    "capture_streaming", "encode", "encode_drain", "assemble", "file_server",
+})
+
+
+def _producer_performance(perf: dict[str, Any]) -> dict[str, Any]:
+    def numeric(source, keys):
+        return {key: source[key] for key in keys if type(source.get(key)) in (int, float)}
+
+    chunks = [numeric(chunk, ("chunk", "wallMs", "frames", "avgMs"))
+              for chunk in perf.get("chunks") or [] if isinstance(chunk, dict)]
+    events = (perf.get("observability") or {}).get("events") or []
+    return {
+        "stages_ms": numeric(perf.get("stages") or {}, _PRODUCER_TIMINGS),
+        "capture_ms": numeric(perf, ("captureAvgMs", "captureSeekAvgMs", "totalElapsedMs", "totalFrames")),
+        "chunks": chunks,
+        "overlap_possible": ["capture_encode", "parallel_chunks"] if len(chunks) > 1 else ["capture_encode"],
+        "events_scope": "first_chunk" if len(chunks) > 1 else "render",
+        "events": [
+            {"stage": event["phase"], **numeric(event, ("durationMs", "wallMs", "elapsedMs", "chunk"))}
+            for event in events[:_PRODUCER_EVENT_LIMIT]
+            if isinstance(event, dict) and isinstance(event.get("phase"), str) and event["phase"] in _PRODUCER_EVENTS
+            and type(event.get("durationMs")) in (int, float)
+        ],
+    }
 
 
 class DownloaderProxyError(Exception):
@@ -113,6 +147,88 @@ async def transcribe_via_whisperx(
                         await client.delete(f"{settings.whisperx_url.rstrip('/')}/v1/jobs/{job_id}", headers=headers)
                     except Exception:
                         pass
+
+
+class WhisperxSession:
+    """Owns a revocable satellite session for the duration of a scheduler lease."""
+
+    def __init__(self, settings: Settings) -> None:
+        self.base = settings.whisperx_url.rstrip("/")
+        self.headers = _headers(api_key=settings.whisperx_api_key)
+        self.timeout_sec = settings.whisperx_transcription_timeout_sec
+        self.session_id: str | None = None
+        self.client: httpx.AsyncClient | None = None
+        self.session_state = settings.state_dir / "whisperx-gpu-session.json"
+
+    async def recover(self) -> None:
+        if self.session_state.is_file():
+            self.session_id = uuid.UUID(self.session_state.read_text(encoding="utf-8")).hex
+            self.client = httpx.AsyncClient(timeout=15.0, headers=self.headers)
+            await self.stop()
+
+    async def transcribe(self, *, server_path: Path, language: str = "pt", model: str = "large-v3-turbo",
+                         diarize: bool = False, align: bool = True) -> dict[str, Any]:
+        from .job_queue import current_job
+
+        if self.client is None:
+            self.session_id = uuid.uuid4().hex
+            pending = self.session_state.with_suffix(".tmp")
+            pending.write_text(self.session_id, encoding="utf-8")
+            pending.replace(self.session_state)
+            self.client = httpx.AsyncClient(timeout=15.0, headers=self.headers)
+            opened = await self.client.post(f"{self.base}/v1/gpu-session/{self.session_id}")
+            opened.raise_for_status()
+        client = self.client
+        headers = {"X-GPU-Session": self.session_id}
+        payload = {"server_path": str(server_path), "language": language, "model": model,
+                   "diarize": diarize, "align": align, "vad_method": "silero"}
+        async with asyncio.timeout(self.timeout_sec):
+            response = await client.post(f"{self.base}/v1/transcribe-json?wait=false", json=payload, headers=headers)
+            response.raise_for_status()
+            job_id = response.json()["job_id"]
+            execution = current_job.get()
+            if execution is not None:
+                execution.record_remote_job(job_id)
+            job_url = f"{self.base}/v1/jobs/{job_id}"
+            previous_stage = None
+            while True:
+                response = await client.get(job_url)
+                response.raise_for_status()
+                job = response.json()
+                stage = job.get("stage")
+                if stage != previous_stage and stage in {"queued", "audio_prep", "asr_transcribe", "wav2vec2_align", "pyannote_diarize"}:
+                    report_job_stage(f"whisperx:{stage}")
+                    previous_stage = stage
+                if job["status"] not in ("queued", "running"):
+                    break
+                if execution is not None:
+                    execution.checkpoint()
+                await asyncio.sleep(0.15)
+            if job["status"] != "completed":
+                raise RuntimeError(job.get("error") or "WhisperX não concluiu a transcrição")
+            result = job["result"]
+            try:
+                deletion = await client.delete(job_url, timeout=2.0)
+                result.setdefault("performance", {})["purge_deferred"] = not deletion.is_success
+            except httpx.HTTPError:
+                result.setdefault("performance", {})["purge_deferred"] = True
+            return {"job_id": job_id, **result}
+
+    async def stop(self) -> dict[str, Any]:
+        if self.client is None:
+            return {"worker_exited": True}
+        response = await self.client.delete(f"{self.base}/v1/gpu-session/{self.session_id}", timeout=30.0)
+        response.raise_for_status()
+        evidence = response.json()
+        if evidence.get("worker_exited") is not True:
+            raise RuntimeError("WhisperX não confirmou encerramento do processo CUDA")
+        self.session_state.unlink(missing_ok=True)
+        await self.client.aclose()
+        self.client = None
+        self.session_id = None
+        keys = ("worker_exited", "worker_exit_code", "satellite_drain_sec",
+                "vram_free_before_mib", "vram_free_after_mib")
+        return {key: evidence[key] for key in keys if key in evidence}
 
 
 async def analyze_reference_via_rea(
@@ -300,6 +416,7 @@ async def render_project_via_hf(
 
     output_mp4.parent.mkdir(parents=True, exist_ok=True)
     completed_evt: dict[str, Any] | None = None
+    timings: dict[str, Any] = {}
     last_stage_ts = 0.0
     last_stage_pct = -1
     from .scheduler import ResourceScheduler
@@ -307,6 +424,7 @@ async def render_project_via_hf(
     async def capture():
         nonlocal completed_evt, last_stage_ts, last_stage_pct
         report_job_stage("hf_renderer:connecting")
+        started = time.perf_counter()
         async with asyncio.timeout(execution_timeout), httpx.AsyncClient(timeout=execution_timeout) as client:
             async with client.stream(
                 "POST",
@@ -349,6 +467,8 @@ async def render_project_via_hf(
             if not completed_evt or not completed_evt.get("outputUrl"):
                 raise RuntimeError("hf-renderer concluiu stream sem outputUrl")
 
+            transfer_start = time.perf_counter()
+            timings["stream_sec"] = transfer_start - started
             report_job_stage("hf_renderer:downloading")
             tmp = output_mp4.with_suffix(".part.mp4")
             try:
@@ -363,11 +483,14 @@ async def render_project_via_hf(
                             if chunk:
                                 fh.write(chunk)
                 tmp.replace(output_mp4)
+                timings["transfer_sec"] = time.perf_counter() - transfer_start
             except Exception:
                 tmp.unlink(missing_ok=True)
                 raise
 
-    async with gpu_lock.hold(owner="media8-engine", service="hf-renderer", operation=f"render:{project_hf_dir.parent.name}", **lease_options):
+    lease_start = time.perf_counter()
+    async with gpu_lock.hold(owner="media8-engine", service="hf-renderer", operation=f"render:{project_hf_dir.parent.name}", **lease_options) as lease:
+        timings["wait_sec"] = getattr(lease, "wait_sec", time.perf_counter() - lease_start)
         if before_dispatch is not None:
             await before_dispatch()
         # Manter a reserva durante o encerramento real do stream quando o chamador cancela.
@@ -382,6 +505,7 @@ async def render_project_via_hf(
         "output_mp4": str(output_mp4),
         "size_bytes": output_mp4.stat().st_size,
         "perf": completed_evt.get("perf"),
+        "performance": {"renderer": {**timings, **_producer_performance(completed_evt.get("perf") or {})}},
         "gpu": gpu,
     }
 

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import shutil
 from pathlib import Path
+from time import perf_counter
 from typing import Any
 from typing import Literal
 
@@ -18,16 +21,20 @@ from media8_engine.job_queue import EngineJobQueue
 from media8_engine.schemas import IngestUrlRequest
 
 
-def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: EngineJobQueue | None = None) -> MCPServer:
+def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: EngineJobQueue | None = None,
+                      *, run_qa=None, run_transcription=None) -> MCPServer:
+    qa_runner = run_qa
     mcp = MCPServer("media8-engine")
 
     @mcp.tool()
     async def m8_visual_qa_artifacts(project_id:str,capture:bool=False) -> str:
         """Consulta as evidências, ou gera a folha usando a fila do renderer."""
         from . import visual_qa
-        if capture:
-            await visual_qa.capture_composition(settings,gpu_lock,project_id)
-        return json.dumps(visual_qa.report(settings,project_id),ensure_ascii=False)
+        artifact = await visual_qa.capture_composition(settings, gpu_lock, project_id) if capture else None
+        report = visual_qa.report(settings, project_id)
+        if artifact is not None:
+            report["performance"] = artifact.get("performance", {})
+        return json.dumps(report, ensure_ascii=False)
 
     @mcp.tool()
     def m8_visual_qa_verdict(project_id:str, verdict:dict[str,Any]) -> str:
@@ -135,14 +142,9 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         """Transcreve e alinha palavra-a-palavra no WhisperX GPU (:8770) e opcionalmente mede o início real na onda."""
         proj = settings.projects_dir / project_id
         target = (proj / source_rel).resolve()
-        res = await clients.transcribe_via_whisperx(
-            settings,
-            gpu_lock,
-            server_path=target,
-            language=language,
-            diarize=diarize,
-            align=True,
-        )
+        options = dict(server_path=target, language=language, diarize=diarize, align=True)
+        res = (await run_transcription(**options) if run_transcription is not None
+               else await clients.transcribe_via_whisperx(settings, gpu_lock, **options))
         out_json = proj / "recipe" / "whisperx.json"
         out_json.parent.mkdir(parents=True, exist_ok=True)
         out_json.write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -336,16 +338,21 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
                 **({"before_dispatch": before_dispatch} if expected else {}),
             )
             final_out = proj / "renders" / output_name
+            final_started = perf_counter()
             if soundtrack_path:
-                qa_gate.mix_soundtrack(settings, project_id, input_video=raw_out, track_path=Path(soundtrack_path), output_video=final_out)
+                await asyncio.to_thread(qa_gate.mix_soundtrack, settings, project_id, input_video=raw_out,
+                                        track_path=Path(soundtrack_path), output_video=final_out)
             else:
-                import shutil
-                shutil.copy2(raw_out, final_out)
+                await asyncio.to_thread(shutil.copy2, raw_out, final_out)
+            final_sec = perf_counter() - final_started
             qa_res = None
-            if run_qa:
+            if run_qa and qa_runner is not None:
+                qa_res = await qa_runner(project_id, video_path=final_out)
+            elif run_qa:
                 async with gpu_lock.hold(owner="mcp", service="media8-qa", operation=f"portao:{project_id}"):
-                    qa_res = qa_gate.run_portao_qa(settings, project_id, video_path=final_out)
+                    qa_res = await asyncio.to_thread(qa_gate.run_portao_qa, settings, project_id, video_path=final_out)
             return {"render": render_res, "final_mp4": str(final_out), "qa": qa_res,
+                    "performance": {"final_copy_or_mix_sec": final_sec},
                     "visual_qa_alerts": alerts, **(expected or {})}
 
         if async_job and job_queue is not None:

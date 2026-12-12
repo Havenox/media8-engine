@@ -31,16 +31,12 @@ def test_webgl_and_whisperx_obey_total_vram_budget(tmp_path: Path) -> None:
     scheduler = ResourceScheduler(tmp_path, vram_budget_mb=9500, max_nvenc_fast=4)
 
     async def run() -> None:
-        async with (
-            scheduler.hold("test", "whisperx", "transcription"),
-            scheduler.hold("test", "hf-renderer", "heavy", render_profile="webgl-heavy"),
-            scheduler.hold("test", "nvenc-fast", "encode-1"),
-            scheduler.hold("test", "nvenc-fast", "encode-2"),
-            scheduler.hold("test", "nvenc-fast", "encode-3"),
-        ):
-            assert (await scheduler.status())["vram_reserved_mb"] == 9500
+        async with scheduler.hold("test", "whisperx", "transcription") as lease:
+            assert (lease.vram_mb, lease.ram_mb) == (6000, 6000)
             with pytest.raises(TimeoutError):
-                await scheduler.acquire("test", "nvenc-fast", "over-budget", timeout_sec=0.01)
+                await scheduler.acquire("test", "hf-renderer", "heavy", render_profile="webgl-heavy", timeout_sec=0.01)
+        async with scheduler.hold("test", "hf-renderer", "heavy", render_profile="webgl-heavy"):
+            assert (await scheduler.status())["vram_reserved_mb"] == 3500
         assert (await scheduler.status())["vram_reserved_mb"] == 0
 
     asyncio.run(run())

@@ -34,10 +34,12 @@ A clean result is not proof: OCR misses tiny, blurred or rotated text. Look at w
 from __future__ import annotations
 
 import argparse
+import contextlib
 import difflib
 import json
 import math
 import re
+import statistics
 import shutil
 import subprocess
 import sys
@@ -178,31 +180,41 @@ def achados_na_linha(texto: str, termos: list[str], padroes: bool = True,
 _RAPID_OCR = None
 
 
-def _get_rapid_ocr():
+def _get_rapid_ocr(performance: dict | None = None):
     global _RAPID_OCR
+    if performance is not None:
+        performance["cache_hit"] = _RAPID_OCR is not None
     if _RAPID_OCR is not None:
         return _RAPID_OCR
     try:
+        started = time.perf_counter()
         from rapidocr_onnxruntime import RapidOCR  # type: ignore
+        if performance is not None:
+            performance["rapidocr_import_sec"] = time.perf_counter() - started
+        started = time.perf_counter()
         try:
             import onnxruntime as ort
             if "CUDAExecutionProvider" in ort.get_available_providers():
                 _RAPID_OCR = ("rapidocr_cuda", RapidOCR(det_use_cuda=True, cls_use_cuda=True, rec_use_cuda=True))
+                if performance is not None:
+                    performance["sessions_load_sec"] = time.perf_counter() - started
                 return _RAPID_OCR
         except Exception:
             pass
         _RAPID_OCR = ("rapidocr_cpu", RapidOCR())
+        if performance is not None:
+            performance["sessions_load_sec"] = time.perf_counter() - started
         return _RAPID_OCR
     except Exception:
         return None
 
 
-def leitor() -> tuple[str, object] | None:
+def leitor(*, performance: dict | None = None) -> tuple[str, object] | None:
     """("vision", binary) on macOS, ("rapidocr_cuda|cpu", instance) via ONNX, ("tesseract", path) elsewhere."""
     b = tnt.compilar_vision()
     if b:
         return "vision", b
-    ro = _get_rapid_ocr()
+    ro = _get_rapid_ocr(performance)
     if ro:
         return ro
     t = shutil.which("tesseract")
@@ -233,35 +245,48 @@ def parse_tesseract_tsv(tsv: str, largura: int, altura: int) -> list[dict]:
     return out
 
 
-def ler_pasta(motor: tuple[str, object], pasta: Path) -> dict[str, list[dict]]:
+@contextlib.contextmanager
+def _ocr_phase_timers(engine, performance):
+    if performance is None:
+        yield
+        return
+    totals = {"decode_and_preprocess_sec": 0.0, "crop_and_postprocess_sec": 0.0, "onnx_run_sec": 0.0}
+    phases = {"decode_and_preprocess_sec": [(engine, n) for n in ("load_img", "preprocess", "maybe_add_letterbox")],
+              "crop_and_postprocess_sec": [(engine, n) for n in ("get_crop_img_list", "_get_origin_points", "get_final_res")],
+              "onnx_run_sec": [(session, "run") for session in (engine.text_det.infer.session,
+                              engine.text_cls.infer.session, engine.text_rec.session.session)]}
+    originals = []
+
+    def timed(fn, group):
+        def run(*args, **kwargs):
+            start = time.perf_counter()
+            try:
+                return fn(*args, **kwargs)
+            finally:
+                totals[group] += time.perf_counter() - start
+        return run
+
+    try:
+        for group, items in phases.items():
+            for obj, name in items:
+                fn = getattr(obj, name)
+                originals.append((obj, name, fn))
+                setattr(obj, name, timed(fn, group))
+        yield
+    finally:
+        for obj, name, fn in originals:
+            setattr(obj, name, fn)
+        performance.update(totals)
+
+
+def ler_pasta(motor: tuple[str, object], pasta: Path, *, performance: dict | None = None) -> dict[str, list[dict]]:
     if motor[0] == "vision":
         saida = pasta / "ocr.json"
         subprocess.run([str(motor[1]), str(pasta), str(saida)], capture_output=True, text=True, check=True)
         return json.loads(saida.read_text())
     if motor[0].startswith("rapidocr"):
-        from PIL import Image  # noqa: PLC0415
-        ocr_engine = motor[1]
-        out: dict[str, list[dict]] = {}
-        for img in sorted(pasta.glob("f_*.jpg")):
-            w, h = Image.open(img).size
-            res, _ = ocr_engine(str(img))
-            items: list[dict] = []
-            for entry in (res or []):
-                box, txt, conf = entry[0], entry[1], float(entry[2])
-                xs = [float(pt[0]) for pt in box]
-                ys = [float(pt[1]) for pt in box]
-                x0, x1 = min(xs), max(xs)
-                y0, y1 = min(ys), max(ys)
-                items.append({
-                    "t": str(txt),
-                    "c": conf,
-                    "x": x0 / max(1, w),
-                    "w": (x1 - x0) / max(1, w),
-                    "y": 1.0 - (y1 / max(1, h)),
-                    "h": (y1 - y0) / max(1, h),
-                })
-            out[img.name] = items
-        return out
+        with _ocr_phase_timers(motor[1], performance):
+            return _ler_rapidocr(motor[1], pasta, performance)
     out: dict[str, list[dict]] = {}
     from PIL import Image  # noqa: PLC0415
     for img in sorted(pasta.glob("f_*.jpg")):
@@ -273,6 +298,62 @@ def ler_pasta(motor: tuple[str, object], pasta: Path) -> dict[str, list[dict]]:
                 tsv = r.stdout
                 break
         out[img.name] = parse_tesseract_tsv(tsv, w, h)
+    return out
+
+
+def _ler_rapidocr(ocr_engine, pasta: Path, performance: dict | None) -> dict[str, list[dict]]:
+    from PIL import Image  # noqa: PLC0415
+    out: dict[str, list[dict]] = {}
+    wall = []
+    image_io = boxes_sec = 0.0
+    stages = [0.0, 0.0, 0.0]
+    providers = {}
+    if performance is not None:
+        sessions = {"detect": ocr_engine.text_det.infer.session, "classify": ocr_engine.text_cls.infer.session,
+                    "recognize": ocr_engine.text_rec.session.session}
+        providers = {name: session.get_providers()[0] for name, session in sessions.items()}
+    for img in sorted(pasta.glob("f_*.jpg")):
+        started = time.perf_counter() if performance is not None else 0.0
+        with Image.open(img) as frame:
+            w, h = frame.size
+        inferred_at = time.perf_counter() if performance is not None else 0.0
+        res, model_times = ocr_engine(str(img))
+        finished_at = time.perf_counter() if performance is not None else 0.0
+        items: list[dict] = []
+        for entry in (res or []):
+            box, txt, conf = entry[0], entry[1], float(entry[2])
+            xs = [float(pt[0]) for pt in box]
+            ys = [float(pt[1]) for pt in box]
+            x0, x1 = min(xs), max(xs)
+            y0, y1 = min(ys), max(ys)
+            items.append({
+                "t": str(txt),
+                "c": conf,
+                "x": x0 / max(1, w),
+                "w": (x1 - x0) / max(1, w),
+                "y": 1.0 - (y1 / max(1, h)),
+                "h": (y1 - y0) / max(1, h),
+            })
+        out[img.name] = items
+        if performance is not None:
+            image_io += inferred_at - started
+            boxes_sec += time.perf_counter() - finished_at
+            wall.append(finished_at - inferred_at)
+            if model_times:
+                for i, value in enumerate(model_times[:3]):
+                    stages[i] += value
+    if performance is not None:
+        following = sorted(wall[1:])
+        performance.update(
+            frames=len(wall), first_image_sec=wall[0] if wall else None,
+            others_mean_sec=statistics.fmean(following) if following else None,
+            others_p50_sec=statistics.median(following) if following else None,
+            others_p95_sec=following[math.ceil(len(following) * 0.95) - 1] if following else None,
+            image_header_sec=image_io, box_postprocess_sec=boxes_sec, ocr_call_sec=sum(wall),
+            model_reported_sec=dict(zip(("detect", "classify", "recognize"), stages)),
+            providers=providers,
+            fallback_reason="cuda_provider_unavailable" if any(v != "CUDAExecutionProvider" for v in providers.values()) else None,
+        )
     return out
 
 

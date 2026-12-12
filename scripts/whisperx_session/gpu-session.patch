@@ -1,0 +1,239 @@
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -7 +7 @@
+-version = "0.1.0"
++version = "0.2.0"
+--- a/src/whisperx_svc/__init__.py
++++ b/src/whisperx_svc/__init__.py
+@@ -3 +3 @@
+-__version__ = "0.1.0"
++__version__ = "0.2.0"
+--- a/src/whisperx_svc/api.py
++++ b/src/whisperx_svc/api.py
+@@ -21 +21 @@
+-from whisperx_svc.worker import WhisperGpuWorker
++from whisperx_svc.worker import GpuSessionConflict, WhisperGpuWorker
+@@ -69,0 +70,22 @@
++
++    def submit(job_id, input_path, work_dir, options, session):
++        try:
++            worker.submit(job_id, input_path, work_dir, options, session)
++        except GpuSessionConflict as exc:
++            shutil.rmtree(work_dir, ignore_errors=True)
++            raise HTTPException(status_code=409, detail=str(exc)) from exc
++
++    @app.post("/v1/gpu-session/{token}", dependencies=[Depends(require_api_key)])
++    def open_gpu_session(token: uuid.UUID):
++        try:
++            worker.open_session(token.hex)
++        except GpuSessionConflict as exc:
++            raise HTTPException(status_code=409, detail=str(exc)) from exc
++        return {"opened": True}
++
++    @app.delete("/v1/gpu-session/{token}", dependencies=[Depends(require_api_key)])
++    def drain_gpu_session(token: uuid.UUID):
++        try:
++            return worker.drain_session(token.hex)
++        except GpuSessionConflict as exc:
++            raise HTTPException(status_code=409, detail=str(exc)) from exc
+@@ -95,0 +118 @@
++        gpu_session: str | None = Header(default=None, alias="X-GPU-Session"),
+@@ -118 +141 @@
+-        worker.submit(job_id, input_path, work_dir, parsed.model_dump())
++        submit(job_id, input_path, work_dir, parsed.model_dump(), gpu_session)
+@@ -131 +154,2 @@
+-    def transcribe_server_json(req: TranscribeRequest, wait: bool = Query(default=True)):
++    def transcribe_server_json(req: TranscribeRequest, wait: bool = Query(default=True),
++                               gpu_session: str | None = Header(default=None, alias="X-GPU-Session")):
+@@ -138 +162 @@
+-        worker.submit(job_id, input_path, work_dir, req.model_dump())
++        submit(job_id, input_path, work_dir, req.model_dump(), gpu_session)
+--- a/src/whisperx_svc/config.py
++++ b/src/whisperx_svc/config.py
+@@ -21,0 +22 @@
++    gpu_session_required: bool = False
+--- a/src/whisperx_svc/engine.py
++++ b/src/whisperx_svc/engine.py
+@@ -148,0 +149 @@
++    performance: dict[str, Any] = {"asr": {}, "align": {}}
+@@ -150,0 +152 @@
++    performance["fallback_reason"] = None if device == "cuda" else "cuda_unavailable"
+@@ -169,0 +172 @@
++    performance["audio_prep_sec"] = timings["audio_prep_sec"]
+@@ -174,0 +178,2 @@
++    performance["asr"]["cache_hit"] = cache.asr_key == asr_key
++    asr_load_started = time.perf_counter()
+@@ -205,0 +211,2 @@
++    infer_started = time.perf_counter()
++    performance["asr"]["load_sec"] = infer_started - asr_load_started if not performance["asr"]["cache_hit"] else 0.0
+@@ -206,0 +214 @@
++    performance["asr"]["infer_sec"] = time.perf_counter() - infer_started
+@@ -215,0 +224 @@
++    performance["align"]["status"] = align_status
+@@ -219,0 +229 @@
++        performance["align"]["cache_hit"] = cache.align_key == detected_lang
+@@ -240,0 +251,2 @@
++            align_infer_started = time.perf_counter()
++            performance["align"]["load_sec"] = align_infer_started - t_align if not performance["align"]["cache_hit"] else 0.0
+@@ -250,0 +263 @@
++            performance["align"]["infer_sec"] = time.perf_counter() - align_infer_started
+@@ -253,0 +267,2 @@
++            performance["align"]["fallback_reason"] = type(exc).__name__
++        performance["align"]["status"] = "ok" if align_status == "ok" else "fallback_asr"
+@@ -338,0 +354 @@
++        "performance": performance,
+--- a/src/whisperx_svc/worker.py
++++ b/src/whisperx_svc/worker.py
+@@ -12,0 +13 @@
++from collections import OrderedDict
+@@ -16,0 +18 @@
++from whisperx_svc.vram import get_gpu_info
+@@ -20,0 +23,4 @@
++class GpuSessionConflict(RuntimeError):
++    pass
++
++
+@@ -21,0 +28 @@
++    import_started = time.perf_counter()
+@@ -22,0 +30,2 @@
++    import_sec = time.perf_counter() - import_started
++    cold_start = True
+@@ -52,0 +62,2 @@
++                res["performance"].update(cold_start=cold_start, process_import_sec=import_sec if cold_start else 0.0)
++                cold_start = False
+@@ -59 +70 @@
+-        logger.info("WhisperX GPU subprocess exited cleanly (0 MB VRAM)")
++        logger.info("WhisperX subprocess finished model cleanup")
+@@ -77,0 +89,4 @@
++        self._session: str | None = None
++        self._drain_token: str | None = None
++        self._drained = threading.Event()
++        self._retired: OrderedDict[str, dict[str, Any]] = OrderedDict()
+@@ -86,0 +102,2 @@
++        if self._thread:
++            self._thread.join(timeout=15)
+@@ -88,2 +104,0 @@
+-        if self._thread:
+-            self._thread.join(timeout=5)
+@@ -103 +118 @@
+-    def _shutdown_proc(self) -> None:
++    def _shutdown_proc(self) -> int | None:
+@@ -106,10 +121,18 @@
+-        try:
+-            if self._proc.is_alive() and self._cmd_q is not None:
+-                self._cmd_q.put(("shutdown",))
+-                self._proc.join(timeout=8)
+-            if self._proc.is_alive():
+-                self._proc.terminate()
+-                self._proc.join(timeout=3)
+-        except Exception:
+-            pass
+-        finally:
++        process = self._proc
++        if process.is_alive() and self._cmd_q is not None:
++            self._cmd_q.put(("shutdown",))
++            process.join(timeout=3)
++        if process.is_alive():
++            process.terminate()
++            process.join(timeout=3)
++        if process.is_alive():
++            process.kill()
++            process.join(timeout=3)
++        if process.is_alive() or process.exitcode is None:
++            raise RuntimeError("Saída do processo CUDA não confirmada")
++        exit_code = process.exitcode
++        for channel in (self._cmd_q, self._evt_q):
++            if channel is not None:
++                channel.cancel_join_thread()
++                channel.close()
++        with self._lock:
+@@ -118,0 +142,59 @@
++        process.close()
++        return exit_code
++
++    def open_session(self, token: str) -> None:
++        with self._lock:
++            if token in self._retired or self._drain_token is not None:
++                raise GpuSessionConflict("Sessão encerrada ou em descarga")
++            if self._session not in (None, token):
++                raise GpuSessionConflict("Outra sessão detém o worker")
++            if self._session is None and (self._running_job_id or self._queue or self._proc is not None):
++                raise GpuSessionConflict("Worker ainda executa trabalho sem sessão")
++            self._session = token
++
++    def _remember_exit(self, token: str, evidence: dict[str, Any]) -> None:
++        self._retired[token] = evidence
++        if len(self._retired) > 2048:
++            self._retired.popitem(last=False)
++
++    def drain_session(self, token: str) -> dict[str, Any]:
++        with self._lock:
++            if token in self._retired:
++                return self._retired[token]
++            if self._session is None:
++                if self._proc is not None or self._queue or self._running_job_id:
++                    raise GpuSessionConflict("Worker ainda executa trabalho sem sessão")
++                evidence = {"worker_exited": True, "worker_exit_code": None, "satellite_drain_sec": 0.0}
++                self._remember_exit(token, evidence)
++                return evidence
++            if self._session != token:
++                raise GpuSessionConflict("Outra sessão detém o worker")
++            self._drained.clear()
++            self._drain_token = token
++        self._wake.set()
++        if not self._drained.wait(timeout=18):
++            raise GpuSessionConflict("Saída do processo CUDA ainda não confirmada")
++        with self._lock:
++            return self._retired[token]
++
++    def _complete_drain(self, token: str) -> None:
++        begin = time.perf_counter()
++        before = get_gpu_info()["vram_free_mb"]
++        code = self._shutdown_proc()
++        after = get_gpu_info()["vram_free_mb"]
++        with self._lock:
++            job_ids = [job_id for job_id, job in self._jobs.items() if job.get("session") == token]
++            self._queue = [item for item in self._queue if item[0] not in job_ids]
++            for job_id in job_ids:
++                event = self._job_events.pop(job_id, None)
++                if event is not None:
++                    event.set()
++                self._jobs.pop(job_id, None)
++            self._session = None
++            self._drain_token = None
++            self._remember_exit(token, {"worker_exited": True, "worker_exit_code": code,
++                                        "satellite_drain_sec": time.perf_counter() - begin,
++                                        "vram_free_before_mib": before, "vram_free_after_mib": after})
++            self._drained.set()
++        for job_id in job_ids:
++            shutil.rmtree(self.settings.jobs_dir / job_id, ignore_errors=True)
+@@ -125,0 +208 @@
++        session: str | None = None,
+@@ -138,0 +222,3 @@
++            if self._drain_token is not None or self._session != session or (self.settings.gpu_session_required and session is None):
++                raise GpuSessionConflict("Transcrição exige uma sessão GPU ativa")
++            record["session"] = session
+@@ -273,0 +360,9 @@
++            with self._lock:
++                drain = self._drain_token
++            if drain is not None:
++                try:
++                    self._complete_drain(drain)
++                except Exception:
++                    logger.exception("Sem confirmação de saída do subprocesso GPU")
++                    time.sleep(0.25)
++                continue
+@@ -290,0 +386,2 @@
++                    self._session is None
++                    and
+@@ -306,0 +404,3 @@
++                    with self._lock:
++                        if self._drain_token is not None:
++                            break
+@@ -308 +408 @@
+-                        msg = self._evt_q.get(timeout=1.0)
++                        msg = self._evt_q.get(timeout=0.15)
+@@ -319,0 +420 @@
++                        writing = time.perf_counter()
+@@ -320,0 +422 @@
++                        msg[2]["performance"]["artifact_write_sec"] = time.perf_counter() - writing

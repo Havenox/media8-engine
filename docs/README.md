@@ -14,3 +14,4 @@
 | [Plano 010](implementations/plano-010-cancelamento-e-ref-profile-serie.md) | Cancelamento por job/lote e ref-profile por série |
 | [Plano 011](implementations/plano-011-semver-autoupdate-e-trava-aprovacao.md) | SemVer, atualização do cliente e aprovação de entrega |
 | [Plano 012](implementations/plano-012-rea-otimizacao-gpu-e-lote-por-estagio.md) | Medições do REA e processamento por estágio |
+| [Plano 013A](implementations/plano-013a-observabilidade-ocr-quente-e-whisperx.md) | Telemetria, OCR quente e janelas do WhisperX |

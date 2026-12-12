@@ -29,6 +29,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from time import perf_counter
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import conferir_dados as cd  # noqa: E402
@@ -98,21 +99,34 @@ def ajustar_volume(video: Path) -> Path:
     return antes
 
 
-def texto_fora(video: Path, w: int, h: int, fps: float, ignorar: list[tuple[float, float]] | None = None) -> dict:
+def texto_fora(video: Path, w: int, h: int, fps: float, ignorar: list[tuple[float, float]] | None = None,
+               *, performance: dict | None = None) -> dict:
     """Lines of text outside the safe zone or touching the edge. {'leitor': ..., 'achados': [...]}."""
     zona = zona_para(w, h)
-    motor = cd.leitor()
+    started = perf_counter()
+    reader = {} if performance is not None else None
+    motor = cd.leitor(performance=reader)
+    if performance is not None:
+        performance["reader_sec"] = perf_counter() - started
+        performance["reader"] = reader
     if motor is None:
         return {"leitor": None, "achados": [], "zona": zona, "ignorado": ignorar or []}
+    started = perf_counter()
     info = probe_video(video)
+    if performance is not None:
+        performance["ffprobe_sec"] = perf_counter() - started
     fps_video = float(info.get("fps") or 30.0)
     dur = float(info["duration"])
     n_total = int(dur * fps - 1e-6) + 1
     achados: list[dict] = []
     with tempfile.TemporaryDirectory(prefix="portao-") as tmp:
         pasta = Path(tmp)
+        started = perf_counter()
         n = cd.extrair(video, pasta, 0, n_total, fps, fps_video, True, "")
-        bruto = cd.ler_pasta(motor, pasta) if n else {}
+        if performance is not None:
+            performance["sample_extract_sec"] = perf_counter() - started
+            performance["ocr"] = {}
+        bruto = cd.ler_pasta(motor, pasta, performance=performance["ocr"] if performance is not None else None) if n else {}
     ignorar = ignorar or []
     for k in range(n):
         t = k / fps
@@ -192,7 +206,7 @@ def folha(video: Path, w: int, h: int, tempos: list[float], saida: Path) -> Path
     return saida
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, observe: bool = False) -> int:
     ap = argparse.ArgumentParser(description="Portão de qualidade do vídeo exportado: só entrega com PASSOU.")
     ap.add_argument("video", type=Path)
     ap.add_argument("--projeto", type=Path, help="a pasta do projeto (lê o segura_fim e guarda a folha em renders/)")
@@ -203,6 +217,18 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--policy", required=True, type=json.loads)
     a = ap.parse_args(argv)
+    stages: dict = {}
+    started = perf_counter()
+
+    def measure(name, action, *args, **kwargs):
+        if not observe:
+            return action(*args, **kwargs)
+        t0 = perf_counter()
+        try:
+            return action(*args, **kwargs)
+        finally:
+            stages[name] = stages.get(name, 0.0) + perf_counter() - t0
+
     global POLICY, CANVAS
     POLICY, CANVAS = a.policy["qa"], a.policy["canvas"]
     ALVO_LUFS, MARGEM_LUFS, PICO_MAX_DB = POLICY["lufs"], POLICY["tolerance_lu"], POLICY["peak_dbtp"]
@@ -211,19 +237,19 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         require_binary("ffmpeg")
-        info = probe_video(a.video)
+        info = measure("ffprobe_sec", probe_video, a.video)
         W, H = int(info.get("display_width") or info["width"]), int(info.get("display_height") or info["height"])
         dur = float(info["duration"])
         cfg = {}
         if a.projeto and (a.projeto / "projeto.json").is_file():
             cfg = json.loads((a.projeto / "projeto.json").read_text(encoding="utf-8"))
-        pretos = quadros_pretos(a.video, dur)
-        vol = volume(a.video)
+        pretos = measure("blackdetect_sec", quadros_pretos, a.video, dur)
+        vol = measure("loudness_sec", volume, a.video)
         volume_ajustado = None
         if a.ajustar_volume and (abs(vol["lufs"] - ALVO_LUFS) > MARGEM_LUFS or vol["pico_db"] > PICO_MAX_DB):
-            volume_ajustado = ajustar_volume(a.video)
-            vol = volume(a.video)
-        db = onda.envelope(a.video, None)
+            volume_ajustado = measure("normalize_sec", ajustar_volume, a.video)
+            vol = measure("loudness_sec", volume, a.video)
+        db = measure("envelope_sec", onda.envelope, a.video, None)
         th = onda.threshold(db)
         measured = respiros.find(db, th, POLICY["silence_s"])
         resp = [span for span in measured if not any(start <= span[0] and span[1] <= end
@@ -233,7 +259,11 @@ def main(argv: list[str] | None = None) -> int:
         if POLICY["ignore_tail_silence"] and fim_voz is not None:                 # silence after the last word is the still end / the card, not a breath
             resp_fim = [r for r in resp if r[0] >= fim_voz - 0.3]
             resp = [r for r in resp if r not in resp_fim]
-        txt = texto_fora(a.video, W, H, a.fps, faixas_de_material(cfg, a.projeto, dur))
+        text_stages = {} if observe else None
+        txt = measure("text_total_sec", texto_fora, a.video, W, H, a.fps,
+                      faixas_de_material(cfg, a.projeto, dur), performance=text_stages)
+        if observe:
+            stages["text"] = text_stages
     except (RuntimeError, OSError, ValueError) as e:
         print(f"ERRO: {e}", file=sys.stderr)
         return 2
@@ -256,7 +286,7 @@ def main(argv: list[str] | None = None) -> int:
                      [0.1] + [f["t"] for f in txt["achados"]][:6] + [i * dur / 11 for i in range(1, 12)]})[:18]
     try:
         saida.parent.mkdir(parents=True, exist_ok=True)
-        folha(a.video, W, H, tempos, saida)
+        measure("contact_sheet_sec", folha, a.video, W, H, tempos, saida)
     except Exception as e:  # noqa: BLE001  (the sheet is a help to the eye, it never fails the gate)
         saida = None
         print(f"aviso: não montei a folha de quadros ({e})", file=sys.stderr)
@@ -267,6 +297,8 @@ def main(argv: list[str] | None = None) -> int:
     rel = {"silences": measured, "black": pretos, "text": txt, "warnings": alerts, "passou": not falhas, "falhas": falhas, "duracao": round(dur, 2), "volume": vol,
            "limiar_respiro_db": th, "leitor_de_texto": txt["leitor"], "folha": str(saida) if saida else None}
     if a.json:
+        if observe:
+            rel["performance"] = {"portao": {"wall_sec": perf_counter() - started, **stages}}
         print(json.dumps(rel, ensure_ascii=False))
         return 0 if not falhas else 1
     print(f"portão · {a.video.name} · {dur:.1f} s · {W}x{H}")

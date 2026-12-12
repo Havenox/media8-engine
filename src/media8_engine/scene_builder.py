@@ -8,6 +8,7 @@ import shutil
 import subprocess
 from html import escape
 from pathlib import Path
+from time import perf_counter
 from typing import Any
 
 from . import gsap_asset, recipe
@@ -161,6 +162,7 @@ def _collect_asset_warnings(hf_dir: Path, spec: dict[str, Any], has_faces: bool)
 
 def compile_project_scenes(settings: Settings, project_id: str, spec: dict[str, Any], *, force_unlocked_only: bool = True):
     """Serializa revisões do projeto e restaura os arquivos compilados em caso de falha."""
+    started = perf_counter()
     if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", project_id):
         raise ValueError("project_id inválido")
     project = settings.projects_dir / project_id
@@ -173,6 +175,7 @@ def compile_project_scenes(settings: Settings, project_id: str, spec: dict[str, 
             result["preserved_legacy_output"] = True
         from .composition import composition_hash
         result["composition_hash"] = composition_hash(project)
+        result["performance"] = {"scene_compile_sec": perf_counter() - started}
         return result
 
 

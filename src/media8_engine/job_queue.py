@@ -79,6 +79,15 @@ class JobExecution:
                 (json.dumps(progress, ensure_ascii=False), self.job_id),
             )
 
+    def record_gpu_drain(self, drain: dict[str, Any]) -> None:
+        with self.queue._lock, self.queue._connect() as conn:
+            row = conn.execute("SELECT progress_json FROM engine_jobs WHERE job_id = ?", (self.job_id,)).fetchone()
+            if row is not None:
+                progress = json.loads(row[0]) if row[0] else {}
+                progress["gpu_drain"] = drain
+                conn.execute("UPDATE engine_jobs SET progress_json = ? WHERE job_id = ?",
+                             (json.dumps(progress, ensure_ascii=False), self.job_id))
+
 
 current_job: contextvars.ContextVar[JobExecution | None] = contextvars.ContextVar("m8_current_job", default=None)
 
@@ -339,12 +348,18 @@ class EngineJobQueue:
 
         async def runner() -> None:
             token = current_job.set(execution)
+            runner_started = time.time()
             try:
                 execution.checkpoint()
                 if not requires_resource:
                     execution.running()
                 result = await coro_factory()
                 execution.checkpoint()
+                if isinstance(result, dict) and isinstance(result.get("performance"), dict):
+                    result["performance"]["job"] = {
+                        "queue_sec": max(0.0, runner_started - now),
+                        "wall_sec": max(0.0, time.time() - runner_started),
+                    }
                 self._transition(job_id, "completed", result=result)
             except asyncio.CancelledError:
                 self._transition(job_id, "cancelled", error="Execução interrompida")
@@ -414,12 +429,21 @@ class EngineJobQueue:
                 raise FileNotFoundError(f"Lote não encontrado: {batch_id}")
             counts = dict.fromkeys((*ACTIVE_STATES, *TERMINAL_STATES), 0)
             counts.update({row["status"]: row["total"] for row in grouped})
+            items = self.list_jobs(batch_id=batch_id, limit=500)
+            window_metrics = [item["result"]["performance"]["resource_window"] for item in items
+                              if item["operation"] == "transcribe" and item["result"]
+                              and "resource_window" in item["result"].get("performance", {})]
             return {
                 "batch_id": batch_id, "done": not any(counts[state] for state in ACTIVE_STATES),
                 "total": sum(counts.values()), **counts,
                 "cancel_requested_at": cancellation["requested_at"] if cancellation else None,
                 "cancel_reason": cancellation["reason"] if cancellation else None,
-                "items": self.list_jobs(batch_id=batch_id, limit=500),
+                "items": items,
+                **({"transcription_performance": {
+                    "measured_files": len(window_metrics),
+                    "mean_active_sec": sum(row["active_sec"] for row in window_metrics) / len(window_metrics),
+                    "mean_wait_sec": sum(row["wait_sec"] for row in window_metrics) / len(window_metrics),
+                }} if window_metrics else {}),
             }
 
     def cancel_job(self, job_id: str, *, reason: str = "user_requested") -> dict[str, Any]:

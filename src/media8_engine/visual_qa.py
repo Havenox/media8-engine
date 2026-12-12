@@ -316,7 +316,9 @@ async def capture_composition(cfg, scheduler, project_id):
     expected_hash = await asyncio.to_thread(composition_hash, root)
     with TemporaryDirectory() as temp:
         mp4 = Path(temp) / "inspection.mp4"
-        await clients.render_project_via_hf(
+        from time import perf_counter
+
+        renderer = await clients.render_project_via_hf(
             cfg,
             scheduler,
             project_hf_dir=root / "hf",
@@ -325,7 +327,10 @@ async def capture_composition(cfg, scheduler, project_id):
             gpu=cfg.media8_use_nvenc,
         )
 
+        checkpoint_seconds = []
+
         def capture(seconds, dest):
+            started = perf_counter()
             subprocess.run(
                 [
                     "ffmpeg",
@@ -343,7 +348,16 @@ async def capture_composition(cfg, scheduler, project_id):
                 check=True,
                 capture_output=True,
             )
+            checkpoint_seconds.append(perf_counter() - started)
 
         if revision(root) != expected:
             raise ValueError("Receita mudou durante a captura")
-        return await asyncio.to_thread(contact_sheet, root, markers, capture, expected_hash=expected_hash)
+        started = perf_counter()
+        result = await asyncio.to_thread(contact_sheet, root, markers, capture, expected_hash=expected_hash)
+        wall = perf_counter() - started
+        result["performance"] = {
+            **(renderer or {}).get("performance", {}),
+            "checkpoints": {"each_sec": checkpoint_seconds, "extract_sec": sum(checkpoint_seconds),
+                            "sheet_and_evidence_sec": max(0.0, wall - sum(checkpoint_seconds))},
+        }
+        return result

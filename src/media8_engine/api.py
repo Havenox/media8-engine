@@ -8,6 +8,7 @@ import secrets
 import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
+from time import perf_counter
 from typing import Annotated, Awaitable, Callable
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile, status
@@ -39,6 +40,7 @@ from media8_engine.config import Settings, get_settings
 from media8_engine.gpu_lock import inspect_gpu, inspect_runtime_caps
 from media8_engine.job_queue import EngineJobQueue
 from media8_engine.mcp_gateway import create_mcp_server
+from media8_engine.resident_gpu import ResidentGpuLane
 from media8_engine.scheduler import ResourceScheduler
 from media8_engine.schemas import (
     BrandKitCreateRequest,
@@ -109,7 +111,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         webgl_timeout_sec=cfg.scheduler_webgl_timeout_sec,
     )
     job_queue = EngineJobQueue(cfg.state_dir)
-    mcp_srv = create_mcp_server(cfg, gpu_lock, job_queue=job_queue)
+    portao = qa_gate.PortaoWorker(cfg)
+    qa_lane = ResidentGpuLane(gpu_lock, "media8-qa", cfg.qa_worker_idle_sec, portao.stop)
+    whisperx = clients.WhisperxSession(cfg)
+    whisper_lane = ResidentGpuLane(gpu_lock, "whisperx", cfg.whisperx_gpu_idle_sec, whisperx.stop)
+
+    async def run_qa(project_id, **options):
+        return await qa_lane.submit(lambda: portao.run(project_id, **options))
+
+    async def run_transcription(*, batch_id=None, **options):
+        key = (options.get("language", "pt"), options.get("model", "large-v3-turbo"),
+               options.get("diarize", False), options.get("align", True))
+        return await whisper_lane.submit(lambda: whisperx.transcribe(**options), batch=batch_id, cache_key=key)
+
+    mcp_srv = create_mcp_server(cfg, gpu_lock, job_queue=job_queue,
+                               run_qa=run_qa, run_transcription=run_transcription)
     mcp_app = mcp_srv.streamable_http_app(
         streamable_http_path="/",
         json_response=True,
@@ -122,6 +138,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(_app: FastAPI):
         from media8_engine.rea_waves import reconcile_audio
 
+        await whisperx.recover()
         await ref_profiles.reconcile_remote(cfg, gpu_lock)
         await reconcile_audio(cfg, gpu_lock)
         try:
@@ -129,6 +146,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 yield
         finally:
             await job_queue.shutdown()
+            await asyncio.gather(qa_lane.close(), whisper_lane.close())
 
     app = FastAPI(
         title="Media8 Engine — Orchestrator, Scene Builder, QA OCR GPU & MCP Gateway",
@@ -319,7 +337,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/v1/gpu-lock/release", dependencies=[Depends(require_api_key)])
     async def release_gpu_lock(req: GpuLockReleaseRequest):
-        released = await gpu_lock.release(req.lease_id)
+        released = await gpu_lock.release(req.lease_id, allow_managed=False)
         if not released:
             raise HTTPException(status_code=404, detail="lease_id não encontrado ou já expirado")
         return {"released": req.lease_id}
@@ -498,9 +516,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         target = _resolve_within(proj, req.source_rel)
 
         async def _work():
-            res = await clients.transcribe_via_whisperx(
-                cfg,
-                gpu_lock,
+            res = await run_transcription(
+                batch_id=batch_id,
                 server_path=target,
                 language=req.language,
                 model=req.model,
@@ -877,8 +894,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(409,str(exc)) from exc
 
     @app.post("/v1/projects/{project_id}/visual-qa/capture", dependencies=[Depends(require_api_key)])
-    async def visual_capture(project_id: str):
-        return await visual_qa.capture_composition(cfg,gpu_lock,project_id)
+    async def visual_capture(project_id: str, async_job: bool = Query(default=False), batch_id: str | None = Query(default=None)):
+        return await _run_or_enqueue(async_job, batch_id, project_id, "visual_qa",
+                                     lambda: visual_qa.capture_composition(cfg, gpu_lock, project_id))
 
     @app.get("/v1/projects/{project_id}/approve", dependencies=[Depends(require_api_key)])
     def approval_status(project_id: str):
@@ -914,16 +932,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 **({"before_dispatch": before_dispatch} if expected else {}),
             )
             final_out = proj / "renders" / req.output_name
+            final_started = perf_counter()
             if req.soundtrack_path:
                 trk = _resolve_within(cfg.m8_studio_data, req.soundtrack_path)
                 await asyncio.to_thread(qa_gate.mix_soundtrack, cfg, project_id, input_video=raw_out, track_path=trk, output_video=final_out)
             else:
-                shutil.copy2(raw_out, final_out)
+                await asyncio.to_thread(shutil.copy2, raw_out, final_out)
+            final_sec = perf_counter() - final_started
             qa_res = None
             if req.run_qa:
-                async with gpu_lock.hold(owner="http", service="media8-qa", operation=f"portao:{project_id}"):
-                    qa_res = await asyncio.to_thread(qa_gate.run_portao_qa, cfg, project_id, video_path=final_out)
+                qa_res = await run_qa(project_id, video_path=final_out)
             return {"render": render_res, "final_mp4": str(final_out), "qa": qa_res,
+                    "performance": {"final_copy_or_mix_sec": final_sec},
                     "visual_qa_alerts": visual_alerts, **(expected or {})}
 
         if async_job and expected:
@@ -944,8 +964,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         target = _resolve_within(proj, req.video_rel)
 
         async def _work():
-            async with gpu_lock.hold(owner="http", service="media8-qa", operation=f"portao:{project_id}"):
-                return await asyncio.to_thread(qa_gate.run_portao_qa, cfg, project_id, video_path=target, fps=req.fps, ajustar_volume=req.ajustar_volume)
+            return await run_qa(project_id, video_path=target, fps=req.fps, ajustar_volume=req.ajustar_volume)
 
         return await _run_or_enqueue(async_job, batch_id, project_id, "qa", _work)
 

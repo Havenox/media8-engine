@@ -8,7 +8,7 @@ import time
 import uuid
 from collections import Counter
 from contextlib import asynccontextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator
 
@@ -17,9 +17,9 @@ from media8_engine.job_queue import JobExecution, current_job
 
 SERVICE_PROFILES: dict[str, tuple[str, int, int]] = {
     "background-remover": ("ai_heavy", 8000, 6500),
-    "whisperx": ("ai_heavy", 4800, 4500),
+    "whisperx": ("ai_heavy", 6000, 6000),
     "rea-video": ("ai_light_gpu", 5500, 6500),
-    "media8-qa": ("ai_light_gpu", 1200, 1000),
+    "media8-qa": ("ai_light_gpu", 2200, 2800),
     "hf-renderer": ("render_hf", 2000, 256),
     "media8-wave": ("nvenc_fast", 400, 400),
     "media8-engine": ("nvenc_fast", 400, 400),
@@ -27,6 +27,8 @@ SERVICE_PROFILES: dict[str, tuple[str, int, int]] = {
     "slice-broll": ("nvenc_fast", 400, 400),
 }
 _DEFAULT_PROFILE = ("ai_heavy", 8000, 4000)
+_EXCLUSIVE_SERVICES = frozenset({"background-remover", "whisperx", "rea-video", "media8-qa", "hf-renderer"})
+_RESIDENT_SERVICES = frozenset({"whisperx", "media8-qa"})
 
 
 @dataclass
@@ -42,6 +44,8 @@ class ScheduledLease:
     expires_at: float
     render_profile: str | None = None
     managed: bool = False
+    wait_sec: float = 0.0
+    drain: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -120,6 +124,7 @@ class ResourceScheduler(GpuLockManager):
         self._seq = 0
         self._active_leases: dict[str, ScheduledLease] = {}
         self._waiters: list[_Waiter] = []
+        self._resident_changes = {service: asyncio.Event() for service in _RESIDENT_SERVICES}
         self._last_heavy_service: str | None = None
         self._last_heavy_released_at: float = 0.0
         self._heavy_streak: int = 0
@@ -168,15 +173,46 @@ class ResourceScheduler(GpuLockManager):
     def rea_drain_requested(self) -> bool:
         return any(waiter.service != "rea-video" and not waiter.cancelled for waiter in self._waiters)
 
+    def resident_change(self, service: str) -> asyncio.Event:
+        return self._resident_changes[service]
+
+    def resident_drain_requested(self, service: str) -> bool:
+        return self.resident_preemption_at(service) is not None
+
+    def resident_preemption_at(self, service: str) -> float | None:
+        return min((waiter.enqueued_at for waiter in self._waiters
+                    if waiter.service != service and not waiter.cancelled), default=None)
+
+    def record_resident_drain(self, lease_id: str, result: dict[str, Any]) -> None:
+        self._active_leases[lease_id].drain = result
+
     def _can_admit(self, w: _Waiter) -> bool:
         if w.execution is not None and w.execution.cancel_requested and not w.execution.committed:
             return False
         if w.service == "rea-video":
             # REA owns an exclusive GPU window. Editing work queued during that window
             # runs as soon as REA drains, ahead of subsequent episodes or waves.
-            if self._active_leases or self.rea_drain_requested():
+            if self._active_leases or any(
+                waiter.service != "rea-video" and not waiter.cancelled
+                and (waiter.service not in _RESIDENT_SERVICES or waiter.seq < w.seq)
+                for waiter in self._waiters
+            ):
                 return False
         elif any(lease.service == "rea-video" for lease in self._active_leases.values()):
+            return False
+        if w.service in _RESIDENT_SERVICES and self._active_leases:
+            return False
+        if any(lease.service in _RESIDENT_SERVICES for lease in self._active_leases.values()):
+            return False
+        if w.service in _EXCLUSIVE_SERVICES and any(
+            lease.service in _EXCLUSIVE_SERVICES and lease.service != w.service
+            for lease in self._active_leases.values()
+        ):
+            return False
+        if w.service in _RESIDENT_SERVICES and any(
+            other.seq < w.seq and other.service != w.service and not other.cancelled
+            for other in self._waiters
+        ):
             return False
         pool_counts = Counter(l.pool for l in self._active_leases.values())
         if w.pool == "render_hf":
@@ -226,6 +262,8 @@ class ResourceScheduler(GpuLockManager):
         render_profile: str | None = None,
         managed: bool = False,
     ) -> ScheduledLease:  # type: ignore[override]
+        if service == "bgremover":
+            service = "background-remover"
         if service == "rea-video" and operation.startswith("series-audio:"):
             pool, vram_mb, ram_mb = self._rea_audio_profile
         else:
@@ -259,6 +297,8 @@ class ResourceScheduler(GpuLockManager):
                 execution=execution,
             )
             self._waiters.append(waiter)
+            for change in self._resident_changes.values():
+                change.set()
             deadline = time.monotonic() + wait_timeout
             try:
                 while True:
@@ -280,6 +320,7 @@ class ResourceScheduler(GpuLockManager):
                             ram_mb=ram_mb,
                             acquired_at=now,
                             expires_at=now + ttl, render_profile=render_profile, managed=managed,
+                            wait_sec=round(now - waiter.enqueued_at, 6),
                         )
                         self._active_leases[lease.lease_id] = lease
                         if pool == "ai_heavy":
@@ -308,11 +349,12 @@ class ResourceScheduler(GpuLockManager):
                 self._cond.notify_all()
                 raise
 
-    async def release(self, lease_id: str) -> bool:
+    async def release(self, lease_id: str, *, allow_managed: bool = True) -> bool:
         async with self._cond:
-            lease = self._active_leases.pop(lease_id, None)
-            if lease is None:
+            lease = self._active_leases.get(lease_id)
+            if lease is None or (lease.managed and not allow_managed):
                 return False
+            del self._active_leases[lease_id]
             if lease.pool == "ai_heavy":
                 self._last_heavy_service = lease.service
                 self._last_heavy_released_at = time.time()

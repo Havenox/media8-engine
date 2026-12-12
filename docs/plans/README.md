@@ -4,3 +4,4 @@
 - [Plano 007 — Fluxo Projeto-Cêntrico em 2 Macro-Fases, Brand Kits Vivos & Resource Scheduler para Lotes](007-fluxo-projetos-brand-kit-vivo-e-scheduler-lote.md)
 - [Plano 008 — Perfis, skills e edição orientada por eventos no Media8](008-perfis-de-referencia-e-presets-de-edicao.md)
 - [Plano 012 — REA paralelo por episódio e FFmpeg na GPU](012-rea-paralelo-por-episodio-e-ffmpeg-gpu.md)
+- [Plano 013 — Render, QA e WhisperX](013-render-visual-qa-e-whisperx.md)

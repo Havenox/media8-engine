@@ -29,6 +29,11 @@ class Settings(BaseSettings):
     scheduler_max_heavy_streak: int = 5
     scheduler_hf_vram_mb: int = 2000
     scheduler_hf_ram_mb: int = 256
+    qa_worker_idle_sec: float = Field(default=8.0, ge=0)
+    qa_worker_timeout_sec: float = Field(default=900.0, gt=0)
+    qa_cuda_cache_max_mb: int = Field(default=1024, gt=0)
+    whisperx_gpu_idle_sec: float = Field(default=5.0, ge=0)
+    whisperx_transcription_timeout_sec: float = Field(default=900.0, gt=0)
     scheduler_rea_audio_vram_mb: int = 4500
     scheduler_rea_audio_ram_mb: int = 3500
     scheduler_rea_video_vram_mb: int = 5500

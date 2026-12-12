@@ -5,7 +5,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from media8_engine import asset_curator, edit_presets, qa_gate
+from media8_engine import asset_curator, edit_presets
 from media8_engine.api import create_app
 from media8_engine.config import Settings
 
@@ -15,6 +15,7 @@ def test_http_editorial_through_html_broll_and_qa(tmp_path, monkeypatch):
         m8_studio_data=tmp_path / "data",
         jobs_dir=tmp_path / "jobs",
         state_dir=tmp_path / "state",
+        vendor_helpers_dir=tmp_path / "helpers",
     )
     kit = json.loads(
         (Path(__file__).parent / "fixtures/008/cliente-z.json").read_text(
@@ -28,12 +29,18 @@ def test_http_editorial_through_html_broll_and_qa(tmp_path, monkeypatch):
         captured.update(params)
         params["dest_path"].write_bytes(b"broll")
 
-    def fake_helper(settings, script, args):
-        captured["qa"] = json.loads(args[args.index("--policy") + 1])
-        return subprocess.CompletedProcess([], 0, stdout='{"passou":true}', stderr="")
+    cfg.vendor_helpers_dir.mkdir()
+    (cfg.vendor_helpers_dir / "portao_worker.py").write_text(
+        "import json, sys\n"
+        "print(json.dumps({'ready': True, 'import_sec': 0}), flush=True)\n"
+        "for line in sys.stdin:\n"
+        "    args = json.loads(line)\n"
+        "    policy = json.loads(args[args.index('--policy') + 1])\n"
+        "    print(json.dumps({'result': {'passou': True, 'seen_canvas': policy['canvas']}}), flush=True)\n",
+        encoding="utf-8",
+    )
 
     monkeypatch.setattr(asset_curator, "encode_broll_gop12", fake_encode)
-    monkeypatch.setattr(qa_gate, "_run_helper", fake_helper)
     with TestClient(create_app(cfg)) as client:
         common = {"duration": 3, "zooms": [{"t": 1, "volta": True, "duration": 0.2}]}
 
@@ -81,7 +88,7 @@ def test_http_editorial_through_html_broll_and_qa(tmp_path, monkeypatch):
         report = client.post("/v1/projects/horizontal/qa", json={})
         assert report.status_code == 200, report.text
         assert report.json()["policy"]["intentional_silences"] == [[1, 2]]
-        assert captured["qa"]["canvas"]["width"] == 1920
+        assert report.json()["seen_canvas"]["width"] == 1920
         patch = {
             **clip,
             "overrides": {

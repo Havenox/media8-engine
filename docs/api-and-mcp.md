@@ -4,6 +4,8 @@ Catálogo conferido nas declarações de [REST](../src/media8_engine/api.py) e [
 
 `GET /health` é a rota pública de saúde. Quando `API_KEY` está configurada, as rotas `/v1/` exigem `X-API-Key` ou `Authorization: Bearer …`. As rotas administrativas também exigem `X-Admin-Key`. Forneça as chaves pelo ambiente do cliente.
 
+A partir da engine 1.2.0, compilação, render, Visual QA, QA técnica e transcrição podem devolver `performance`. A captura visual aceita `async_job=true` e `batch_id`, persistindo o resultado no job. No renderer, `events_scope` identifica o primeiro chunk quando o produtor agrega trabalho em paralelo. O scheduler oferece `wait_sec` e, para janelas GPU encerradas, `drain`, que separa o tempo até o fim do arquivo ativo e o tempo até a saída do subprocesso. O resumo do lote de transcrição agrega os arquivos medidos. [Plano 013A](implementations/plano-013a-observabilidade-ocr-quente-e-whisperx.md)
+
 ## REST
 
 | Método | Caminho | Operação | Acesso |
