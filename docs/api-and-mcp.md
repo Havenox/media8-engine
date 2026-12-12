@@ -4,7 +4,7 @@ Catálogo conferido nas declarações de [REST](../src/media8_engine/api.py) e [
 
 `GET /health` é a rota pública de saúde. Quando `API_KEY` está configurada, as rotas `/v1/` exigem `X-API-Key` ou `Authorization: Bearer …`. As rotas administrativas também exigem `X-Admin-Key`. Forneça as chaves pelo ambiente do cliente.
 
-## REST · 62 rotas
+## REST
 
 | Método | Caminho | Operação | Acesso |
 | --- | --- | --- | --- |
@@ -20,8 +20,10 @@ Catálogo conferido nas declarações de [REST](../src/media8_engine/api.py) e [
 | `GET` | `/v1/scheduler` | Consulta leases, pools e limites do scheduler. | API |
 | `GET` | `/v1/jobs` | Lista jobs com filtros de estado, projeto e lote. | API |
 | `GET` | `/v1/jobs/{job_id}` | Lê o estado e o resultado de um job. | API |
+| `GET` | `/v1/jobs/{job_id}/episodes` | Lista estado, evidência, leases e IDs remotos dos episódios de uma série. | API |
 | `GET` | `/v1/batches/{batch_id}` | Lê o resumo de um lote. | API |
 | `POST` | `/v1/jobs/{job_id}/cancel` | Solicita cancelamento idempotente de um job. | API |
+| `POST` | `/v1/jobs/{job_id}/episodes/{episode_id}/cancel` | Cancela um episódio e mantém os demais no job pai. | API |
 | `POST` | `/v1/batches/{batch_id}/cancel` | Cancela o lote e bloqueia novas submissões com esse ID. | API |
 | `POST` | `/v1/gpu-lock/acquire` | Adquire lease de GPU. | API |
 | `POST` | `/v1/gpu-lock/release` | Libera lease de GPU. | API |

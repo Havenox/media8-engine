@@ -38,6 +38,8 @@ Os projetos em edição ficam HOT no SSD. As transições WARM e COLD são opera
 
 O scheduler distingue espera de recurso de execução e concede ao REA um lease por vez. A engine persiste o ID remoto, acompanha o término e só libera o lease depois de confirmar que o job deixou de executar. Jobs de um lote cancelado deixam de ser admitidos pelo scheduler.
 
+No modo por estágio, cada janela tem uma reserva exclusiva para o REA inteiro. A janela de áudio pode manter a mesma sessão MDX-Net entre episódios. A janela de vídeo pode ter múltiplos workers, com os IDs de cada episódio persistidos no job pai. Um pedido de outro serviço na fila interrompe novos despachos do REA. A engine espera a drenagem dos jobs ativos e o descarregamento dos processos CUDA antes de liberar a GPU. [Plano 012](implementations/plano-012-rea-otimizacao-gpu-e-lote-por-estagio.md)
+
 O `ref-profile` de série usa `scope: series`, um manifesto ordenado e um único identificador versionado. Cada episódio aponta para um breakdown e seus artefatos. A camada interna reaproveita análises por SHA-256, revisão do REA, revisão dos modelos e opções compatíveis. Perfis individuais existentes usam `scope: single` e também podem fornecer evidência para a série. [Plano 010](implementations/plano-010-cancelamento-e-ref-profile-serie.md)
 
 
