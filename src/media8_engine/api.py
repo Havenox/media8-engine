@@ -5,10 +5,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import secrets
-import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
-from time import perf_counter
 from typing import Annotated, Awaitable, Callable, Literal
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile, status
@@ -425,7 +423,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # ---------------- Transferência LAN (Upload / Download / Files) ----------------
 
-    @app.post("/v1/projects/{project_id}/upload", dependencies=[Depends(require_api_key)])
+    @app.post(
+        "/v1/projects/{project_id}/media/preflight",
+        dependencies=[Depends(require_api_key)],
+        response_model=transfer.MediaReused | transfer.MediaUploadRequired,
+        responses={409: {"description": "Destino ocupado ou projeto indisponível para escrita"},
+                   507: {"description": "Espaço insuficiente no volume do projeto"}},
+    )
+    def media_preflight(project_id: str, req: transfer.MediaPreflightRequest):
+        _validate_id(project_id)
+        return transfer.preflight(cfg, project_id, req)
+
+    @app.post("/v1/projects/{project_id}/upload", dependencies=[Depends(require_api_key)], response_model=transfer.UploadReceipt)
     async def upload_project_file(
         project_id: str,
         file: UploadFile = File(...),
@@ -445,7 +454,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             expected_sha256=expected_sha256,
         )
 
-    @app.post("/v1/projects/{project_id}/upload-raw", dependencies=[Depends(require_api_key)])
+    @app.post("/v1/projects/{project_id}/upload-raw", dependencies=[Depends(require_api_key)], response_model=transfer.UploadReceipt)
     async def upload_project_file_raw(
         project_id: str,
         request: Request,
@@ -548,7 +557,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ):
         _validate_id(project_id)
         proj = cfg.projects_dir / project_id
-        target = _resolve_within(proj, req.source_rel)
+        target = _resolve_within(proj, str(wave_cutter.resolve_cut_source(proj, req.source_rel)))
 
         async def _work():
             res = await run_transcription(
@@ -671,7 +680,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ):
         _validate_id(project_id)
         proj = cfg.projects_dir / project_id
-        src = _resolve_within(proj, req.source_rel)
+        src = _resolve_within(proj, str(wave_cutter.resolve_cut_source(proj, req.source_rel)))
         ext = ".webm" if req.profile == "webm-alpha" else ".mov"
         try:
             out_name = asset_curator.normalize_asset_output_name(
@@ -681,36 +690,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
         async def _work():
-            clip_tmp = proj / "derived" / "cutouts" / f".src_{Path(out_name).stem}.mp4"
-            clip_tmp.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                from media8_engine.video_encode import cutout_window
-
-                await cutout_window(cfg, gpu_lock, src, clip_tmp, req.start, req.duration)
-                out_file = proj / "derived" / "cutouts" / out_name
-                res = await clients.cutout_via_bgremover(
-                    cfg,
-                    gpu_lock,
-                    clip_path=clip_tmp,
-                    out_path=out_file,
-                    mode=req.mode,
-                    project_id=project_id,
-                    prompts=req.prompts,
-                    exclude_prompts=req.exclude_prompts,
-                    points=req.points,
-                    profile=req.profile,
-                    feather_px=req.feather_px,
-                    morph_close_px=req.morph_close_px,
-                    fill_holes_max_area=req.fill_holes_max_area,
-                )
-                if res.get("status") == "mask_review_required":
-                    return res
-                hf_cutouts = proj / "hf" / "assets" / "cutouts"
-                hf_cutouts.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(out_file, hf_cutouts / out_name)
-                return {**res, "hf_asset": f"assets/cutouts/{out_name}"}
-            finally:
-                clip_tmp.unlink(missing_ok=True)
+            rel = f"hf/assets/cutouts/{out_name}"
+            res = await clients.cutout_via_bgremover(
+                cfg, gpu_lock, clip_path=src, out_path=proj / rel, window=(req.start, req.duration),
+                mode=req.mode, project_id=project_id, prompts=req.prompts, exclude_prompts=req.exclude_prompts,
+                points=req.points, profile=req.profile, feather_px=req.feather_px,
+                morph_close_px=req.morph_close_px, fill_holes_max_area=req.fill_holes_max_area,
+            )
+            if res.get("status") == "mask_review_required":
+                return res
+            stored = Path(res["output"]).relative_to(proj)
+            return {**res, "hf_asset": stored.relative_to("hf").as_posix(), "stored_path": stored.as_posix()}
 
         return await _run_or_enqueue(async_job, batch_id, project_id, "cutout", _work)
 
@@ -952,7 +942,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         batch_id: str | None = Query(default=None),
     ):
         _validate_id(project_id)
-        proj = cfg.projects_dir / project_id
         expected, visual_alerts = await render_approval.prepare(
             cfg, project_id, quality=req.quality, mode=req.visual_qa_mode,
             authorized=req.autopilot_authorized, note=req.authorization_note,
@@ -962,19 +951,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await render_approval.revalidate(cfg, project_id, expected, mode=req.visual_qa_mode)
 
         async def _work():
-            raw_out = proj / "renders" / f"raw_{req.output_name}"
-            render_res = await clients.render_project_via_hf(
-                cfg, gpu_lock, project_hf_dir=proj / "hf", output_mp4=raw_out, quality=req.quality, fps=req.fps, gpu=req.gpu,
+            track = _resolve_within(cfg.m8_studio_data, req.soundtrack_path) if req.soundtrack_path else None
+            render_res, final_out, final_sec = await qa_gate.publish_render(
+                cfg, gpu_lock, project_id, output_name=req.output_name, track_path=track,
+                retain_intermediate=req.retain_intermediate, quality=req.quality, fps=req.fps, gpu=req.gpu,
                 **({"before_dispatch": before_dispatch} if expected else {}),
             )
-            final_out = proj / "renders" / req.output_name
-            final_started = perf_counter()
-            if req.soundtrack_path:
-                trk = _resolve_within(cfg.m8_studio_data, req.soundtrack_path)
-                await asyncio.to_thread(qa_gate.mix_soundtrack, cfg, project_id, input_video=raw_out, track_path=trk, output_video=final_out)
-            else:
-                await asyncio.to_thread(shutil.copy2, raw_out, final_out)
-            final_sec = perf_counter() - final_started
             qa_res = None
             if req.run_qa:
                 qa_res = await run_qa(project_id, video_path=final_out)

@@ -487,7 +487,7 @@ def build(edit_dir: Path, video: Path | None = None, force: bool = False, timeli
     video = Path(video).resolve() if video else edit_dir / "cut.mp4"
     if not video.exists():
         raise FaceLayoutError(f"vídeo não encontrado: {video}")
-    if timeline is None and video == edit_dir / "cut.mp4":
+    if timeline is None and video.name == "cut.mp4":
         timeline = load_json(edit_dir / "cut_timeline.json")   # its segments are positions in cut.mp4
     info = probe_video(video)
     width = int(info.get("display_width") or info.get("width") or 0)

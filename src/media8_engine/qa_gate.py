@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import shutil
 import signal
 import subprocess
 import sys
@@ -69,6 +68,57 @@ def mix_soundtrack(
     }
 
 
+def _validate_delivery(path: Path, *, require_audio: bool = False) -> None:
+    from .asset_curator import _ffprobe
+
+    info = _ffprobe(path)
+    codecs = {stream.get("codec_type") for stream in info.get("streams", [])}
+    if not path.is_file() or "video" not in codecs or float(info.get("format", {}).get("duration") or 0) <= 0:
+        raise RuntimeError(f"Render sem vídeo válido: {path.name}")
+    if require_audio and "audio" not in codecs:
+        raise RuntimeError(f"Render mixado sem áudio: {path.name}")
+
+
+async def publish_render(
+    settings: Settings, gpu_lock, project_id: str, *, output_name: str,
+    track_path: Path | None = None, retain_intermediate: bool = False, **render_options,
+) -> tuple[dict, Path, float]:
+    from . import clients, transfer
+
+    filename = transfer.sanitize_filename(output_name)
+    project = settings.projects_dir / project_id
+    renders = project / "renders"
+    renders.mkdir(parents=True, exist_ok=True)
+    final = renders / filename
+    with tempfile.TemporaryDirectory(prefix=".render-", dir=renders) as directory:
+        stage = Path(directory)
+        raw = stage / "render.mp4"
+        result = await clients.render_project_via_hf(
+            settings, gpu_lock, project_hf_dir=project / "hf", output_mp4=raw, **render_options,
+        )
+        started = time.perf_counter()
+        output = raw
+        if track_path is not None:
+            output = stage / "mixed.mp4"
+            mix = asyncio.create_task(asyncio.to_thread(
+                mix_soundtrack, settings, project_id, input_video=raw, track_path=track_path, output_video=output,
+            ))
+            try:
+                await asyncio.shield(mix)
+            except asyncio.CancelledError:
+                await asyncio.shield(mix)
+                raise
+        await asyncio.to_thread(_validate_delivery, output, require_audio=track_path is not None)
+        output.replace(final)
+        result["output_mp4"] = str(final)
+        if track_path is not None and retain_intermediate:
+            retained = renders / f"raw_{filename}"
+            raw.replace(retained)
+            result["output_mp4"] = str(retained)
+            result["retained_intermediate"] = retained.relative_to(project).as_posix()
+        return result, final, time.perf_counter() - started
+
+
 def _portao_args(
     settings: Settings,
     project_id: str | None,
@@ -93,22 +143,12 @@ def _portao_args(
         proj_hf = settings.projects_dir / project_id / "hf"
         if proj_hf.is_dir():
             args += ["--projeto", str(proj_hf)]
-            folha = settings.projects_dir / project_id / "renders" / "portao.png"
-            folha.parent.mkdir(parents=True, exist_ok=True)
-            args += ["--folha", str(folha)]
+        folha = settings.projects_dir / project_id / "renders" / "portao.png"
+        folha.parent.mkdir(parents=True, exist_ok=True)
+        args += ["--folha", str(folha)]
     if qa["normalize"]:
         args.append("--ajustar-volume")
     return args, qa, resolved["revision"]
-
-
-def _finish(settings: Settings, project_id: str | None, data: dict, qa: dict, revision: int) -> dict:
-    data.update(policy=qa, revision=revision)
-    if project_id and data.get("folha") and Path(data["folha"]).is_file():
-        proj_renders = settings.projects_dir / project_id / "renders" / "portao.png"
-        if Path(data["folha"]).resolve() != proj_renders.resolve():
-            proj_renders.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(data["folha"], proj_renders)
-    return data
 
 
 def run_portao_qa(settings: Settings, project_id: str | None, *, video_path: Path,
@@ -117,7 +157,7 @@ def run_portao_qa(settings: Settings, project_id: str | None, *, video_path: Pat
     proc = _run_helper(settings, "portao.py", args)
     if proc.returncode not in (0, 1):
         raise RuntimeError(f"portao.py retornou erro técnico: {(proc.stderr or proc.stdout)[-1500:]}")
-    return _finish(settings, project_id, json.loads(proc.stdout.strip().splitlines()[-1]), qa, revision)
+    return {**json.loads(proc.stdout.strip().splitlines()[-1]), "policy": qa, "revision": revision}
 
 
 class PortaoWorker:
@@ -161,7 +201,7 @@ class PortaoWorker:
         result = response["result"]
         if "performance" in result:
             result["performance"]["portao"]["worker"] = startup
-        return await asyncio.to_thread(_finish, self.settings, project_id, result, qa, revision)
+        return {**result, "policy": qa, "revision": revision}
 
     async def stop(self) -> dict[str, Any]:
         process = self.process

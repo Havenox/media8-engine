@@ -4,11 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
-import shutil
 from functools import wraps
 from inspect import iscoroutinefunction, signature
 from pathlib import Path
-from time import perf_counter
 from typing import Any
 from typing import Literal
 
@@ -155,14 +153,14 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
     @project_tool
     async def m8_transcribe_project(
         project_id: str,
-        source_rel: str = "derived/cut.mp4",
+        source_rel: str = "hf/assets/cut.mp4",
         language: str = "pt",
         diarize: bool = False,
         align_wave: bool = True,
     ) -> str:
         """Transcreve e alinha palavra-a-palavra no WhisperX GPU (:8770) e opcionalmente mede o início real na onda."""
         proj = settings.projects_dir / project_id
-        target = (proj / source_rel).resolve()
+        target = transfer._resolve_strict(proj, wave_cutter.resolve_cut_source(proj, source_rel))
         options = dict(server_path=target, language=language, diarize=diarize, align=True)
         res = (await run_transcription(**options) if run_transcription is not None
                else await clients.transcribe_via_whisperx(settings, gpu_lock, **options))
@@ -232,7 +230,7 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         duration: float,
         output_name: str,
     ) -> str:
-        """Extrai B-roll contínuo em h264_nvenc para derived/brolls/ e hf/assets/stock/."""
+        """Extrai B-roll contínuo em h264_nvenc para hf/assets/stock/."""
         proj = settings.projects_dir / project_id
         src = (proj / source_rel).resolve() if not Path(source_rel).is_absolute() else Path(source_rel).resolve()
         res = asset_curator.slice_continuous_broll(
@@ -251,49 +249,34 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         start: float,
         duration: float,
         output_name: str,
-        source_rel: str = "derived/cut.mp4",
+        source_rel: str = "hf/assets/cut.mp4",
         mode: str = "prompt",
         prompts: list[str] | None = None,
         exclude_prompts: list[str] | None = None,
         feather_px: float | None = None,
         morph_close_px: int | None = None,
         fill_holes_max_area: int | None = None,
+        profile: Literal["webm-alpha", "prores4444"] = "webm-alpha",
+        points: list[dict[str, Any]] | None = None,
     ) -> str:
         """Fatia janela exata do vídeo e envia ao background-remover (:8765) com a seleção de máscara da receita."""
         proj = settings.projects_dir / project_id
-        src = (proj / source_rel).resolve()
+        src = transfer._resolve_strict(proj, wave_cutter.resolve_cut_source(proj, source_rel))
+        ext = ".webm" if profile == "webm-alpha" else ".mov"
         safe_name = asset_curator.normalize_asset_output_name(
-            output_name, strip_prefixes=asset_curator.CUTOUT_PREFIXES, default_ext=".webm"
+            output_name, strip_prefixes=asset_curator.CUTOUT_PREFIXES, default_ext=ext,
         )
-        clip_tmp = proj / "derived" / "cutouts" / f".src_{Path(safe_name).stem}.mp4"
-        clip_tmp.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            from media8_engine.video_encode import cutout_window
-
-            await cutout_window(settings, gpu_lock, src, clip_tmp, start, duration)
-            out_webm = proj / "derived" / "cutouts" / safe_name
-            res = await clients.cutout_via_bgremover(
-                settings,
-                gpu_lock,
-                clip_path=clip_tmp,
-                out_path=out_webm,
-                mode=mode,
-                project_id=project_id,
-                prompts=prompts,
-                exclude_prompts=exclude_prompts,
-                feather_px=feather_px,
-                morph_close_px=morph_close_px,
-                fill_holes_max_area=fill_holes_max_area,
-            )
-            if res.get("status") == "mask_review_required":
-                return json.dumps(res,ensure_ascii=False)
-            hf_cutouts = proj / "hf" / "assets" / "cutouts"
-            hf_cutouts.mkdir(parents=True, exist_ok=True)
-            import shutil
-            shutil.copy2(out_webm, hf_cutouts / safe_name)
-            return json.dumps({**res, "hf_asset": f"assets/cutouts/{safe_name}"}, ensure_ascii=False, indent=2)
-        finally:
-            clip_tmp.unlink(missing_ok=True)
+        rel = f"hf/assets/cutouts/{safe_name}"
+        res = await clients.cutout_via_bgremover(
+            settings, gpu_lock, clip_path=src, out_path=proj / rel, window=(start, duration),
+            mode=mode, project_id=project_id, prompts=prompts, exclude_prompts=exclude_prompts,
+            points=points, profile=profile, feather_px=feather_px,
+            morph_close_px=morph_close_px, fill_holes_max_area=fill_holes_max_area,
+        )
+        if res.get("status") != "mask_review_required":
+            stored = Path(res["output"]).relative_to(proj)
+            res.update(hf_asset=stored.relative_to("hf").as_posix(), stored_path=stored.as_posix())
+        return json.dumps(res, ensure_ascii=False, indent=2)
 
     @project_tool
     def m8_scene_compile_hyperframes(
@@ -332,10 +315,11 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         authorization_note: str | None = None,
         async_job: bool = False,
         batch_id: str | None = None,
+        retain_intermediate: bool = False,
     ) -> str:
         """Renderiza no hf-renderer GPU (:9847), aplica mixagem (-14 LUFS) opcional e valida via qa-gate. Com async_job=True retorna job_id imediato."""
         from . import visual_qa
-        proj = visual_qa.project(settings, project_id)
+        visual_qa.project(settings, project_id)
         try:
             expected, alerts = await render_approval.prepare(
                 settings, project_id, quality=quality, mode=visual_qa_mode,
@@ -348,24 +332,12 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
             await render_approval.revalidate(settings, project_id, expected, mode=visual_qa_mode)
 
         async def _work() -> dict[str, Any]:
-            raw_out = proj / "renders" / f"raw_{output_name}"
-            render_res = await clients.render_project_via_hf(
-                settings,
-                gpu_lock,
-                project_hf_dir=proj / "hf",
-                output_mp4=raw_out,
-                quality=quality,
-                gpu=True,
+            render_res, final_out, final_sec = await qa_gate.publish_render(
+                settings, gpu_lock, project_id, output_name=output_name,
+                track_path=Path(soundtrack_path) if soundtrack_path else None,
+                retain_intermediate=retain_intermediate, quality=quality, gpu=True,
                 **({"before_dispatch": before_dispatch} if expected else {}),
             )
-            final_out = proj / "renders" / output_name
-            final_started = perf_counter()
-            if soundtrack_path:
-                await asyncio.to_thread(qa_gate.mix_soundtrack, settings, project_id, input_video=raw_out,
-                                        track_path=Path(soundtrack_path), output_video=final_out)
-            else:
-                await asyncio.to_thread(shutil.copy2, raw_out, final_out)
-            final_sec = perf_counter() - final_started
             qa_res = None
             if run_qa and qa_runner is not None:
                 qa_res = await qa_runner(project_id, video_path=final_out)

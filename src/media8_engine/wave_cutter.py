@@ -25,9 +25,22 @@ def _run_helper(settings: Settings, script: str, args: list[str], cwd: Path | No
     return proc
 
 
+CANONICAL_CUT = "hf/assets/cut.mp4"
+LEGACY_CUT = "derived/cut.mp4"
+
+
+def resolve_cut_source(proj: Path, source_rel: str = CANONICAL_CUT) -> Path:
+    if Path(source_rel).as_posix() in (CANONICAL_CUT, LEGACY_CUT):
+        canonical = proj / CANONICAL_CUT
+        if canonical.is_file() or not (proj / LEGACY_CUT).is_file():
+            return canonical.resolve()
+        return (proj / LEGACY_CUT).resolve()
+    return (proj / source_rel).resolve()
+
+
 def init_project_skeleton(settings: Settings, project_id: str) -> Path:
     proj = settings.projects_dir / project_id
-    for sub in ("inbox", "derived", "derived/edit", "derived/cutouts", "derived/brolls", "recipe", "hf", "hf/assets", "hf/compositions/cenas", "renders"):
+    for sub in ("inbox", "derived", "derived/edit", "recipe", "hf", "hf/assets", "hf/compositions/cenas", "renders"):
         (proj / sub).mkdir(parents=True, exist_ok=True)
     return proj
 
@@ -106,27 +119,17 @@ def run_wave_cut(
     proc_onda = _run_helper(settings, "corte_por_onda.py", args_onda, cwd=proj)
     shutil.copy2(edl_edit, proj / "recipe" / "edl.json")
 
-    cut_out = proj / "derived" / "cut.mp4"
+    cut_out = proj / CANONICAL_CUT
     _run_helper(
         settings,
         "render_cut.py",
-        [str(edl_edit), "-o", str(cut_out)],
+        [str(edl_edit), "-o", str(cut_out), "--timeline", str(edit_dir / "cut_timeline.json")],
         cwd=proj,
     )
 
-    hf_cut = proj / "hf" / "assets" / "cut.mp4"
-    hf_cut.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(cut_out, hf_cut)
-
-    tl_copied = False
-    for tl_src in (cut_out.with_name(f"{cut_out.stem}_timeline.json"), edit_dir / "cut_timeline.json"):
-        if tl_src.is_file():
-            shutil.copy2(tl_src, proj / "recipe" / "cut_timeline.json")
-            edit_tl = edit_dir / "cut_timeline.json"
-            if tl_src.resolve() != edit_tl.resolve():
-                shutil.copy2(tl_src, edit_tl)
-            tl_copied = True
-            break
+    timeline = edit_dir / "cut_timeline.json"
+    if timeline.is_file():
+        shutil.copy2(timeline, proj / "recipe" / "cut_timeline.json")
 
     face_out: dict[str, Any] = {}
     proc_face = _run_helper(
@@ -147,7 +150,8 @@ def run_wave_cut(
     return {
         "project_id": project_id,
         "cut_mp4": str(cut_out),
-        "hf_cut_mp4": str(hf_cut),
+        "hf_cut_mp4": str(cut_out),
+        "stored_path": CANONICAL_CUT,
         "size_mb": round(cut_out.stat().st_size / (1024 * 1024), 2),
         "nvenc": settings.media8_use_nvenc,
         "onda_log": proc_onda.stdout.strip()[-1000:],
@@ -180,12 +184,12 @@ def run_word_wave_align(
     settings: Settings,
     project_id: str,
     *,
-    source_rel: str = "derived/cut.mp4",
+    source_rel: str = CANONICAL_CUT,
     transcript_rel: str = "recipe/whisperx.json",
 ) -> dict[str, Any]:
     """Mede o início real de cada palavra na onda do áudio e grava recipe/palavras_onda.json."""
     proj = settings.projects_dir / project_id
-    video = (proj / source_rel).resolve()
+    video = resolve_cut_source(proj, source_rel)
     transcript = (proj / transcript_rel).resolve()
     if not video.is_file():
         raise FileNotFoundError(f"Vídeo não encontrado para alinhamento na onda: {video}")

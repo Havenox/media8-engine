@@ -33,6 +33,7 @@ def instance(tmp_path, monkeypatch):
 
     real = httpx.AsyncClient
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(**kw, transport=httpx.MockTransport(response)))
+    monkeypatch.setattr("media8_engine.qa_gate._validate_delivery", lambda path, **_: None)
     with TestClient(create_app(cfg)) as client:
         yield client, root, calls
 
@@ -57,7 +58,7 @@ def approve(client):
 def test_rest_mcp_render_and_updated_recipe(instance):
     client, root, calls = instance
     health = client.get("/health").json()
-    assert health["engine_version"] == "1.4.1"
+    assert health["engine_version"] == "1.5.0"
     assert health["min_client_version"] == "1.0.0"
     desired = {"quality": "delivery", "run_qa": False}
     missing = check_conflict(client.post(RENDER + "?async_job=true", json=desired), "approval_required")

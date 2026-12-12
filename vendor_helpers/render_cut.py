@@ -1035,7 +1035,7 @@ def render(args: argparse.Namespace) -> int:
     jobs = args.jobs if args.jobs and args.jobs > 0 else min(4, max(1, (os.cpu_count() or 4) // 3))
     out_path = (Path(os.path.abspath(args.output.expanduser())) if args.output
                 else edit_dir / ("cut_preview.mp4" if args.preview else "cut.mp4"))
-    timeline_path = out_path.with_name(f"{out_path.stem}_timeline.json")
+    timeline_path = getattr(args, "timeline", None) or out_path.with_name(f"{out_path.stem}_timeline.json")
     clips_dir = edit_dir / "clips"
     clips_dir.mkdir(parents=True, exist_ok=True)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1240,6 +1240,7 @@ def render(args: argparse.Namespace) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description="Renderiza o corte (cut.mp4 + cut_timeline.json) a partir do edl.json.")
     ap.add_argument("edl", type=Path, help="caminho do edl.json (a pasta dele é a pasta edit/)")
+    ap.add_argument("--timeline", type=Path, help="JSON de timeline (padrão: ao lado do vídeo de saída)")
     ap.add_argument("-o", "--output", type=Path, help="vídeo de saída (padrão: cut.mp4 ao lado do EDL)")
     ap.add_argument("--jobs", type=int, default=0, help="trechos extraídos em paralelo (padrão automático)")
     ap.add_argument("--no-jcut", action="store_true", help="junções secas, sem J-cut")

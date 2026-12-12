@@ -78,25 +78,24 @@ def volume(video: Path, completo: bool = False) -> dict:
     return out
 
 
-def ajustar_volume(video: Path) -> Path:
-    """Two-pass loudnorm to -14 LUFS (true peak -1.5), picture copied. The original stays next to it."""
+def ajustar_volume(video: Path) -> bool:
+    """Two-pass loudnorm to -14 LUFS (true peak -1.5), with video stream copy and atomic publication."""
     d = volume(video, completo=True)["_loudnorm"]
-    antes = video.with_name(video.stem + "_antes_do_volume" + video.suffix)
-    novo = video.with_name(video.stem + "_novo_volume" + video.suffix)
     af = (f"loudnorm=I={POLICY['lufs']}:TP={POLICY['normalize_tp']}:LRA=11:linear=true:"
           f"measured_I={d['input_i']}:measured_TP={d['input_tp']}:measured_LRA={d['input_lra']}:"
           f"measured_thresh={d['input_thresh']}:offset={d['target_offset']}")
-    r = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(video), "-map", "0:v", "-map", "0:a",
-                        "-c:v", "copy", "-af", af, "-ar", "48000", "-c:a", "aac", "-b:a", "192k",
-                        "-movflags", "+faststart", str(novo)], capture_output=True, text=True)
-    if r.returncode != 0 or not novo.is_file():
-        raise RuntimeError("não consegui ajustar o volume: " + r.stderr[-300:])
-    if not antes.exists():
-        video.rename(antes)
-    else:
-        video.unlink()
-    novo.rename(video)
-    return antes
+    with tempfile.TemporaryDirectory(prefix=".portao-volume-", dir=video.parent) as folder:
+        novo = Path(folder) / video.name
+        r = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(video), "-map", "0:v", "-map", "0:a",
+                            "-c:v", "copy", "-af", af, "-ar", "48000", "-c:a", "aac", "-b:a", "192k",
+                            "-movflags", "+faststart", str(novo)], capture_output=True, text=True)
+        if r.returncode != 0 or not novo.is_file():
+            raise RuntimeError("não consegui ajustar o volume: " + r.stderr[-300:])
+        info = probe_video(novo)
+        if not info["has_video"] or not info["has_audio"] or info["duration"] <= 0:
+            raise RuntimeError("a saída do ajuste de volume não passou na validação")
+        novo.replace(video)
+    return True
 
 
 def texto_fora(video: Path, w: int, h: int, fps: float, ignorar: list[tuple[float, float]] | None = None,
@@ -202,7 +201,10 @@ def folha(video: Path, w: int, h: int, tempos: list[float], saida: Path) -> Path
             k = tw / w
             d.rectangle([round(v * k) for v in zona], outline=(255, 60, 60), width=2)
     rotulos = [fmt_time(t) for t in tempos]
-    cs.build_sheet(quadros, rotulos, 6, f"{video.name} · caixa vermelha = zona segura").save(saida)
+    with tempfile.TemporaryDirectory(prefix=".portao-sheet-", dir=saida.parent) as folder:
+        stage = Path(folder) / saida.name
+        cs.build_sheet(quadros, rotulos, 6, f"{video.name} · caixa vermelha = zona segura").save(stage)
+        stage.replace(saida)
     return saida
 
 
@@ -281,7 +283,8 @@ def main(argv: list[str] | None = None, *, observe: bool = False) -> int:
     for f in txt["achados"]:
         falhas.append(f"texto {f['motivo']}: \"{f['texto'][:40]}\" em {fmt_time(f['t'])}"
                       + (f" a {fmt_time(f['ate'])}" if f["ate"] > f["t"] else ""))
-    saida = a.folha or ((a.projeto / "renders" / "portao.png") if a.projeto else a.video.with_name("portao.png"))
+    project_root = a.projeto.parent if a.projeto and a.projeto.name == "hf" else a.projeto
+    saida = a.folha or ((project_root / "renders" / "portao.png") if project_root else a.video.with_name("portao.png"))
     tempos = sorted({round(min(dur - 0.05, x), 2) for x in
                      [0.1] + [f["t"] for f in txt["achados"]][:6] + [i * dur / 11 for i in range(1, 12)]})[:18]
     try:
@@ -304,7 +307,7 @@ def main(argv: list[str] | None = None, *, observe: bool = False) -> int:
     print(f"portão · {a.video.name} · {dur:.1f} s · {W}x{H}")
     print(f"  quadro preto: {'nenhum' if not pretos else len(pretos)}")
     print(f"  volume: {vol['lufs']:.1f} LUFS, pico {vol['pico_db']:.1f} dBTP"
-          + (f" (ajustado; o original ficou em {volume_ajustado.name})" if volume_ajustado else ""))
+          + (" (ajustado)" if volume_ajustado else ""))
     print(f"  respiros de {POLICY['silence_s']} s ou mais: {'nenhum' if not resp else len(resp)}"
           + (f" (o silêncio do fim, {resp_fim[-1][1] - resp_fim[0][0]:.1f} s, é o fim parado ou o cartão e não conta)" if resp_fim else ""))
     if txt["leitor"] is None:

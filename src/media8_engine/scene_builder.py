@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -30,7 +31,7 @@ from media8_engine.camera_captions import (
 )
 from media8_engine.config import Settings
 from media8_engine.scene_templates import render_end_card_html, render_scene_html
-from media8_engine.wave_cutter import load_cut_points
+from media8_engine.wave_cutter import load_cut_points, resolve_cut_source
 
 
 def validate_spec(spec: dict[str, Any], rules: dict[str, Any]) -> list[str]:
@@ -219,7 +220,8 @@ def _compile(
     if errors:
         raise ValueError("Violações da receita:\n- " + "\n- ".join(errors))
 
-    cut_mp4 = hf_dir / "assets" / "cut.mp4"
+    cut_mp4 = resolve_cut_source(proj)
+    cut_src = escape(Path(os.path.relpath(cut_mp4, hf_dir)).as_posix())
     voice_dur = float(spec.get("duration") or 0.0)
     if voice_dur <= 0:
         voice_dur = _probe_duration(cut_mp4)
@@ -512,7 +514,7 @@ def _compile(
 <div id="bg" data-track-index="63" data-timeline-label="Papel de fundo"></div>
 <div id="borda" data-track-index="64" data-timeline-label="Borda da moldura"></div>
 <div id="frame" data-track-index="62" data-timeline-label="Moldura: recorte"><div id="inner" class="camera" data-track-index="61" data-timeline-label="Câmera: zoom e posição">{ultimo_tag}
-  <video id="cam" src="assets/cut.mp4" muted playsinline data-start="0" data-duration="{voice_dur:.3f}" data-media-start="0.0" data-track-index="0" data-timeline-label="Vídeo Principal"></video>
+  <video id="cam" src="{cut_src}" muted playsinline data-start="0" data-duration="{voice_dur:.3f}" data-media-start="0.0" data-track-index="0" data-timeline-label="Vídeo Principal"></video>
 </div></div>
 <div id="pecas" data-track-index="67" data-timeline-label="Camada das peças">
   {"".join(scene_divs)}
@@ -520,7 +522,7 @@ def _compile(
   {module_html}
 </div>
 </div>
-<audio id="voz" data-volume="{voice_volume:g}" src="assets/cut.mp4" data-start="0" data-duration="{voice_dur:.3f}" data-media-start="0.0" data-track-index="80" data-timeline-label="Voz"></audio>
+<audio id="voz" data-volume="{voice_volume:g}" src="{cut_src}" data-start="0" data-duration="{voice_dur:.3f}" data-media-start="0.0" data-track-index="80" data-timeline-label="Voz"></audio>
 {"".join(sfx_tags)}
 </div>
 <script>

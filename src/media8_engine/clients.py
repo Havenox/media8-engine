@@ -6,6 +6,7 @@ from contextlib import AsyncExitStack
 import asyncio
 import hashlib
 import json
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -13,6 +14,7 @@ from typing import Any
 
 import httpx
 
+from media8_engine import media_identity
 from media8_engine.config import Settings
 from media8_engine.gpu_lock import GpuLockManager
 from media8_engine.job_queue import report_job_stage
@@ -261,6 +263,7 @@ async def cutout_via_bgremover(
     *,
     clip_path: Path,
     out_path: Path,
+    window: tuple[float, float] | None = None,
     mode: str = "prompt",
     prompts: list[str] | None = None,
     exclude_prompts: list[str] | None = None,
@@ -298,22 +301,44 @@ async def cutout_via_bgremover(
         "clips": [clip_cfg],
     }
 
-    # Cache determinístico por sha256 + parâmetros
-    h = hashlib.sha256()
-    with clip_path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            h.update(chunk)
-    cache_key = hashlib.sha256((h.hexdigest() + json.dumps(config_obj, sort_keys=True)).encode()).hexdigest()[:16]
-    meta_path = out_path.with_suffix(out_path.suffix + ".meta.json")
-    if out_path.is_file() and meta_path.is_file():
+    source_sha = await asyncio.to_thread(media_identity.sha256_file, clip_path)
+    source = {"sha256": source_sha, "window": list(window) if window else None}
+    parameters = {key: value for key, value in config_obj.items() if key != "output_name"}
+    cache_key = hashlib.sha256(json.dumps([source, parameters], sort_keys=True).encode()).hexdigest()
+    own_meta = out_path.with_suffix(out_path.suffix + ".meta.json")
+    candidates = [own_meta]
+    if not out_path.exists():
+        candidates.extend(meta for meta in sorted(out_path.parent.glob(f"*{out_path.suffix}.meta.json"))
+                          if meta != own_meta)
+    for meta_path in candidates:
+        candidate = meta_path.with_suffix("").with_suffix("")
+        if not candidate.is_file():
+            continue
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            if meta.get("cache_key") == cache_key:
-                return {"cached": True, "output": str(out_path), "cache_key": cache_key, **meta}
-        except Exception:
+            if meta.get("cache_key") == cache_key and meta.get("stored_sha256") == await asyncio.to_thread(
+                media_identity.sha256_file, candidate,
+            ):
+                return {**meta, "cached": True, "output": str(candidate)}
+        except (OSError, ValueError):
             pass
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    async with AsyncExitStack() as stack:
+        if window:
+            from media8_engine.video_encode import cutout_window
+
+            folder = stack.enter_context(tempfile.TemporaryDirectory(prefix=".cutout-", dir=out_path.parent))
+            sliced = Path(folder) / f"{out_path.stem}.mp4"
+            await cutout_window(settings, gpu_lock, clip_path, sliced, *window)
+            clip_path = sliced
+        return await _publish_cutout(
+            settings, gpu_lock, clip_path, out_path, config_obj, project_id, cache_key, source,
+        )
+
+
+async def _publish_cutout(settings, gpu_lock, clip_path, out_path, config_obj, project_id, cache_key, source):
+    clip_cfg = config_obj["clips"][0]
     headers = _headers(api_key=settings.bgr_api_key)
     if project_id:
         from . import visual_qa
@@ -357,9 +382,12 @@ async def cutout_via_bgremover(
 
                 dl = await client.get(f"{settings.bgr_url.rstrip('/')}/v1/jobs/{job_id}/download", headers=headers)
                 dl.raise_for_status()
-                tmp = out_path.with_suffix(".part" + out_path.suffix)
-                tmp.write_bytes(dl.content)
-                tmp.replace(out_path)
+                if not dl.content:
+                    raise RuntimeError("bgremover retornou um arquivo vazio")
+                with tempfile.TemporaryDirectory(prefix=".cutout-result-", dir=out_path.parent) as directory:
+                    tmp = Path(directory) / out_path.name
+                    tmp.write_bytes(dl.content)
+                    tmp.replace(out_path)
             finally:
                 if job_id:
                     try:
@@ -370,6 +398,10 @@ async def cutout_via_bgremover(
     meta_payload = {
         "cached": False,
         "cache_key": cache_key,
+        "source": source,
+        "profile": config_obj["profile"],
+        "parameters": clip_cfg,
+        "stored_sha256": hashlib.sha256(dl.content).hexdigest(),
         "job_id": job_id,
         "output": str(out_path),
         "size_bytes": out_path.stat().st_size,
@@ -377,7 +409,11 @@ async def cutout_via_bgremover(
         "segmenter_used": final_status.get("segmenter_used"),
         "timings": final_status.get("timings"),
     }
-    meta_path.write_text(json.dumps(meta_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    meta_path = out_path.with_suffix(out_path.suffix + ".meta.json")
+    with tempfile.TemporaryDirectory(prefix=".cutout-meta-", dir=out_path.parent) as directory:
+        temporary = Path(directory) / meta_path.name
+        temporary.write_text(json.dumps(meta_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        temporary.replace(meta_path)
     return meta_payload
 
 

@@ -164,6 +164,7 @@ def test_async_job_queue_batch_isolation_cancel_and_25_mcp_tools(tmp_path: Path,
             return {"output_mp4": str(output_mp4), "size_bytes": 6}
 
     monkeypatch.setattr("media8_engine.clients.render_project_via_hf", _fake_render)
+    monkeypatch.setattr("media8_engine.qa_gate._validate_delivery", lambda path, **_: None)
 
     with TestClient(app) as client:
         r_ok = client.post(

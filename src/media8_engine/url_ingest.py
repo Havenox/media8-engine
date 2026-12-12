@@ -230,11 +230,10 @@ async def handle_ingest_url(
 
     if req.intent in ("save_inbox", "save_reference"):
         target = "inbox" if req.intent == "save_inbox" else "references"
-        root = transfer._target_root(proj, target)
-        sub = transfer.sanitize_rel_subdir(req.subdir)
-        dest = transfer._resolve_strict(root, root / sub / safe_name)
+        dest = transfer._destination(proj, target, req.subdir, safe_name)
         try:
             write_res = await transfer._write_stream_atomic(
+                settings=settings,
                 proj=proj,
                 dest=dest,
                 target=target,
@@ -242,7 +241,7 @@ async def handle_ingest_url(
                 chunks=dl_resp.aiter_bytes(_CHUNK_BYTES),
                 overwrite=req.overwrite,
                 expected_sha256=meta["sha256"],
-                max_upload_mb=settings.max_upload_mb,
+                origin="url_ingest",
             )
         finally:
             await stack.aclose()
@@ -250,13 +249,13 @@ async def handle_ingest_url(
         _append_provenance(proj, {"intent": req.intent, "url": req.url, "rel_path": write_res["rel_path"], "media": meta})
         return {"intent": req.intent, "url": req.url, "media": meta, **write_res}
 
-    # save_asset -> derived/brolls/ + hf/assets/stock/ com -g 12 quando prepare_broll=True
-    broll_dst = proj / "derived" / "brolls" / safe_name
-    if broll_dst.exists() and not req.overwrite:
+    broll_dst = proj / "hf" / "assets" / "stock" / safe_name
+    legacy_dst = proj / "derived" / "brolls" / safe_name
+    if not req.overwrite and (broll_dst.exists() or legacy_dst.exists()):
         await stack.aclose()
         raise HTTPException(
             status_code=409,
-            detail=f"B-roll {broll_dst.name!r} já existe em derived/brolls/. Use overwrite=true.",
+            detail=f"B-roll {broll_dst.name!r} já existe no projeto. Use overwrite=true.",
         )
 
     stage_dir = settings.ingest_tmp_dir / f"asset_{uuid.uuid4().hex[:10]}"

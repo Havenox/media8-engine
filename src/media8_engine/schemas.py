@@ -18,7 +18,7 @@ class GpuLockReleaseRequest(BaseModel):
 
 
 class TranscribeProjectRequest(BaseModel):
-    source_rel: str = "derived/cut.mp4"
+    source_rel: str = "hf/assets/cut.mp4"
     language: str = "pt"
     model: str = "large-v3-turbo"
     diarize: bool = False
@@ -27,7 +27,7 @@ class TranscribeProjectRequest(BaseModel):
 
 
 class WordTimingRequest(BaseModel):
-    source_rel: str = "derived/cut.mp4"
+    source_rel: str = "hf/assets/cut.mp4"
     transcript_rel: str = "recipe/whisperx.json"
 
 
@@ -60,7 +60,7 @@ class SliceBrollRequest(BaseModel):
 
 
 class CutoutRequest(BaseModel):
-    source_rel: str = "derived/cut.mp4"
+    source_rel: str = "hf/assets/cut.mp4"
     start: float = Field(default=0.0, ge=0.0)
     duration: float = Field(default=6.0, gt=0.2, le=60.0)
     output_name: str
@@ -88,6 +88,7 @@ class RenderRequest(BaseModel):
     gpu: bool = True
     output_name: str = "final.mp4"
     soundtrack_path: str | None = None
+    retain_intermediate: bool = False
     run_qa: bool = True
 
 

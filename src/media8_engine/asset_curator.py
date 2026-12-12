@@ -81,6 +81,7 @@ def _ffprobe(path: Path) -> dict[str, Any]:
 def index_project_assets(settings: Settings, project_id: str, include_stock_cache: bool = True) -> dict[str, Any]:
     proj = settings.projects_dir / project_id
     inbox = proj / "inbox"
+    stock = proj / "hf" / "assets" / "stock"
     brolls = proj / "derived" / "brolls"
     recipe = proj / "recipe"
     recipe.mkdir(parents=True, exist_ok=True)
@@ -114,10 +115,16 @@ def index_project_assets(settings: Settings, project_id: str, include_stock_cach
         for p in sorted(inbox.rglob("*")):
             if p.is_file() and not p.name.startswith("."):
                 _scan_file(p, inbox, inbox_items, compute_sha=True)
-    if brolls.is_dir():
-        for p in sorted(brolls.rglob("*")):
-            if p.is_file() and not p.name.startswith("."):
-                _scan_file(p, brolls, derived_items, compute_sha=False)
+    seen = set()
+    for folder in (stock, brolls):
+        for p in sorted(folder.rglob("*")):
+            relative = p.relative_to(folder)
+            if p.is_file() and not any(part.startswith(".") for part in relative.parts) and relative not in seen:
+                previous = len(derived_items)
+                _scan_file(p, folder, derived_items, compute_sha=False)
+                if len(derived_items) > previous:
+                    derived_items[-1].update(role="broll", stored_path=p.relative_to(proj).as_posix())
+                    seen.add(relative)
     if include_stock_cache and (settings.library_dir / "stock-cache").is_dir():
         sc = settings.library_dir / "stock-cache"
         for p in sorted(sc.rglob("*")):
@@ -240,27 +247,25 @@ def prepare_broll_asset(
     fps: int = 30,
     reencode_gop12: bool = True,
 ) -> dict[str, Any]:
-    """Salva um B-roll inteiro em derived/brolls/ (e copia para hf/assets/stock/) pronto p/ hf-renderer."""
+    """Publica um B-roll inteiro no diretório de stock da composição."""
     proj = settings.projects_dir / project_id
-    out_dir = proj / "derived" / "brolls"
-    hf_stock = proj / "hf" / "assets" / "stock"
+    out_dir = proj / "hf" / "assets" / "stock"
     out_dir.mkdir(parents=True, exist_ok=True)
-    hf_stock.mkdir(parents=True, exist_ok=True)
 
     safe_name = normalize_asset_output_name(output_name, strip_prefixes=BROLL_PREFIXES, default_ext=".mp4")
     dst = out_dir / safe_name
-    hf_dst = hf_stock / safe_name
 
     if reencode_gop12:
         encode_broll_gop12(settings, source_path=source_path, dest_path=dst, width=width, fps=fps)
     else:
         shutil.copy2(source_path, dst)
 
-    shutil.copy2(dst, hf_dst)
     return {
         "project_id": project_id,
         "broll": str(dst),
-        "rel_path": f"derived/brolls/{safe_name}",
+        "stored_path": dst.relative_to(proj).as_posix(),
+        "role": "broll",
+        "rel_path": dst.relative_to(proj).as_posix(),
         "hf_asset": f"assets/stock/{safe_name}",
         "size_mb": round(dst.stat().st_size / (1024 * 1024), 2),
     }
@@ -287,14 +292,11 @@ def slice_continuous_broll(
     if fps is None:
         fps = effective["canvas"]["fps"]
     proj = settings.projects_dir / project_id
-    out_dir = proj / "derived" / "brolls"
-    hf_stock = proj / "hf" / "assets" / "stock"
+    out_dir = proj / "hf" / "assets" / "stock"
     out_dir.mkdir(parents=True, exist_ok=True)
-    hf_stock.mkdir(parents=True, exist_ok=True)
 
     safe_name = normalize_asset_output_name(output_name, strip_prefixes=BROLL_PREFIXES, default_ext=".mp4")
     dst = out_dir / safe_name
-    hf_dst = hf_stock / safe_name
 
     encode_broll_gop12(
         settings,
@@ -305,10 +307,11 @@ def slice_continuous_broll(
         start=start,
         duration=duration,
     )
-    shutil.copy2(dst, hf_dst)
     return {
         "project_id": project_id,
         "broll": str(dst),
+        "stored_path": dst.relative_to(proj).as_posix(),
+        "role": "broll",
         "hf_asset": f"assets/stock/{safe_name}",
         "duration": duration,
         "size_mb": round(dst.stat().st_size / (1024 * 1024), 2),
