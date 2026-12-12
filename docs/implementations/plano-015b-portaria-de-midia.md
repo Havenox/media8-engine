@@ -22,7 +22,7 @@ O último quadro de composição usa libvpx para WebM com alpha e publica PNG RG
 
 | Variável | Valor e efeito |
 | --- | --- |
-| `MEDIA_PORTARIA_MODE` | `active` aplica o perfil, `observe` conserva os bytes e devolve `planned_action`, `off` registra bypass. O padrão da candidata é `off`. |
+| `MEDIA_PORTARIA_MODE` | `active` aplica o perfil, `observe` conserva os bytes e devolve `planned_action`, `off` registra bypass. O padrão do código é `off`. |
 | `MEDIA_PORTARIA_AUDIO_OPUS_ENABLED` | `false` conserva o áudio original. Ativação depende do gate empírico. |
 | `MEDIA_PORTARIA_MIN_FREE_MB` | Reserva um piso de 1.024 MiB livres por padrão. |
 | `MEDIA_PORTARIA_CPU_SLOTS` | Dois slots de CPU para probes e operações da Portaria por padrão. |
@@ -44,21 +44,44 @@ Na imagem 1.6.0, altere `MEDIA_PORTARIA_MODE` na `.env` do clone de produção p
 
 ### Gate de áudio
 
-O código de entrada relevante de `wave_cutter`, `edit_events`, `corte_por_onda`, `voz_check`, `speech_regions`, `denoise` e `mixar_trilha` decodifica com FFmpeg. O ensaio WAV/Opus a 48 kHz devolveu 598.916 amostras PCM em ambos, com atraso de 0 ms no começo, meio e fim. `corte_por_onda` produziu 1.247 janelas em cada lado. `voz_check`, `denoise` e os dois renders de `mixar_trilha` leram a faixa. A mixagem reportou desvio de voz de 0 ms em WAV e Opus. O Chromium reproduziu `audio/ogg` e o renderer isolado incluiu áudio na saída.
+O código de entrada relevante de `wave_cutter`, `edit_events`, `corte_por_onda`, `voz_check`, `speech_regions`, `denoise` e `mixar_trilha` decodifica com FFmpeg. O ensaio WAV/Opus a 48 kHz devolveu 598.916 amostras PCM em ambos, com atraso de 0 ms no começo, meio e fim. `corte_por_onda` produziu 1.247 janelas em cada lado. `voz_check`, `denoise` e os dois renders de `mixar_trilha` leram a faixa. A mixagem reportou desvio de voz de 0 ms em WAV e Opus. O Chromium reproduziu `audio/ogg`, o Studio isolado serviu o Opus e o WebM com HTTP 200 e MIME correto, e o renderer isolado incluiu áudio na saída.
 
 `speech_regions` encontrou as mesmas seis regiões, com diferença máxima de 37 ms em uma borda. `edit_events` detectou 59 ataques em WAV e 54 em Opus. WhisperX alinhou 28 de 28 palavras nos dois formatos e retornou os mesmos quatro intervalos de segmento. A diferença máxima em uma borda de palavra foi de 100 ms, com 0 ms na primeira e na última palavra. A amostra de PCM exclui atraso cumulativo atribuível ao pre-skip. A variação nas marcações editoriais mantém `MEDIA_PORTARIA_AUDIO_OPUS_ENABLED=false` para a comutação.
 
-## Estado da publicação
+## Publicação e validação ao vivo
 
-Versões candidatas da engine e do cliente são 1.6.0 e 1.3.0. A engine conserva `min_client_version=1.0.0` e o cliente exige `min_server_version=1.6.0`. O baseline versionado do `bgremover` foi reproduzido a partir dos arquivos de produção e publicado em `3ddb7f73bbf8c6fa7f826c9437713c277d18c4a8`. A validação ao vivo da engine precede a publicação do cliente.
+Em 12/12/2026, o `bgremover 0.1.1` iniciou às 16h20 BRT na revisão `075f52d1da4b379663691f7dd72a6bafd025a05f`. O fix de alpha está em `63c474cb239eb2f1dc6450f048cf7e0726deb7ed`. O baseline `3ddb7f73bbf8c6fa7f826c9437713c277d18c4a8` foi conferido contra 37 arquivos originais do host antes de o clone fazer fast-forward.
 
-O backup verificado está em `C:\Users\Havenox\backups\media8\plano-015b-20261212-160852`. Preserva os 61 arquivos originais do `bgremover` e os cinco arquivos de configuração e estado da engine. A revisão anterior da engine é `cee8197b34ea590f473ca5fd7b4d7f5bac0662e9`. As tags de rollback são `m8-bgremover:rollback-pre-plano015b` e `m8-media8-engine:rollback-pre-plano015b`.
+A `media8-engine 1.6.0` iniciou às 16h21 BRT na revisão `7236eac4c0c5a9445e7385c0b68e4dd63f9b2cc4`. A implementação está em `d9e69270bbdcd5c5de0a62488f0161171abd8f5a`. `/health` confirmou `min_client_version=1.0.0`, Portaria `active` e Opus `false`. O OpenAPI e o MCP publicaram os novos campos, os dois docstrings foram conferidos e o MCP anunciou 38 ferramentas. O cliente confirmou 6/6 satélites. A engine passou 164 testes na candidata e 164 no container de produção com um ambiente de teste, estado e storage próprios. O `bgremover` passou 13 testes com a imagem candidata.
 
-| Inventário pré-comutação | Observado |
-| --- | --- |
-| HOT | 158 projetos e 11.184 entradas |
-| SQLite | `quick_check=ok`, 628 jobs, zero ativos |
-| RustFS | 1.679 objetos WARM e zero COLD |
-| Serviços | Dez containers ativos e renderer nativo PID 79548 |
+O `media8-engine-client 1.3.0` passou 29 testes e foi publicado após a validação da engine. A main do cliente ficou em `0c51529bd3accaddcfa8788c03388e762a3f5e48`. O `min_server_version` é `1.6.0` e o checkout local de uso conservou `7549547`.
+
+## Integridade e purga
+
+| Item | Antes | Depois |
+| --- | --- | --- |
+| HOT | 158 projetos e 11.184 entradas | Mesma assinatura de caminhos, tamanhos e mtimes `05e3e34acba82fdbf01313ce3995854884ebaaf2f03dadeeca492d5eb6a32c30`. |
+| Bibliotecas | Dez entradas na raiz, 5.167 entradas com descendentes | Mesmas contagens e assinaturas por diretório, incluindo Brand Kits e perfis REA. |
+| SQLite | 628 jobs, zero ativos, `quick_check=ok` | Mesma contagem, verificação e SHA-256 do dump lógico `ad39f22ac1660684b8c35870ed4bc0733ba288516493cf962b8720f4604ad0a7`. |
+| RustFS | 1.679 objetos WARM e zero COLD | Mesmas contagens, chaves, tamanhos, ETags e timestamps. Assinatura WARM `a2451d51a8664d7cf0913a1b1cca96c137b448002d20c1dc4e6c0320f31d27b3`. |
+| Containers | Dez serviços ativos | Engine `d36f723f8215` → `57b94e37bdf3` e bgremover `a3867e44c06d` → `6b88deece6522`. Os outros oito mantiveram ID, início e contador de reinícios. |
+| Renderer nativo | PID 79548, início às 02h21min26s BRT | Mesmo PID e início. |
+| Espaço livre C: | 104.538.607.616 bytes | 91.789.602.816 bytes. |
+| Espaço livre D: | 374.410.600.448 bytes | 374.410.600.448 bytes. |
+| Espaço livre G: | 28.335.288.320 bytes | 28.334.600.192 bytes. |
+| Scratch e Docker descartável | Zero recursos do plano | Removidos 2.387 arquivos de scratch, 461.106.508 bytes lógicos e 123 marcadores de teste. Zero scratch, containers, redes, volumes, imagens de ensaio ou portas publicadas. |
+
+A auditoria documental conferiu 408 links locais em 45 documentos da engine, cliente, bgremover e registros do host, com zero destinos quebrados.
+
+## Reversão
+
+O backup verificado em `C:\Users\Havenox\backups\media8\plano-015b-20261212-160852` contém os 61 arquivos originais do `bgremover`, cinco arquivos de configuração e estado da engine e o manifesto SHA-256 de conferência.
+
+| Serviço | Fonte anterior | Imagem anterior |
+| --- | --- | --- |
+| `media8-engine` | `cee8197b34ea590f473ca5fd7b4d7f5bac0662e9` | `m8-media8-engine:rollback-pre-plano015b`, ID `sha256:ec0aaa89434d4b7c80014a32c8ca2691d4848d4577dd566881a4787f76cb5bc5` |
+| `bgremover` | Baseline `3ddb7f73bbf8c6fa7f826c9437713c277d18c4a8` | `m8-bgremover:rollback-pre-plano015b`, ID `sha256:ed44c398e8a0efe42e47cd2ed83235e9fe08ae2d07431904570eeace0ad69efe` |
+
+Para reverter, confirme ociosidade, selecione a revisão anterior via Git no clone afetado, aplique a configuração anterior a partir do backup quando necessária e use a imagem etiquetada. Recrie apenas o serviço afetado com `--no-deps --force-recreate --no-build`. Verifique `/health`, satélites e SQLite. Preserve o índice de mídia dos projetos e as gerações WARM e avalie dependências do cliente antes de reverter a engine para 1.5.0.
 
 [Plano aprovado](../plans/015-dedup-hot-e-portaria-midia.md) · [Testes da Portaria](../../tests/test_media_portaria.py) · [Scheduler](../../src/media8_engine/scheduler.py)
