@@ -392,13 +392,13 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
 
     @mcp.tool()
     def m8_storage_transition(project_id: str, target_tier: str, keep_renders_in_cold: bool = True) -> str:
-        """Move explicitamente o projeto entre HOT, WARM (purga inbox/) e COLD (mantém só recipe/)."""
+        """Move explicitamente o projeto entre HOT, WARM e COLD. Em S3, WARM v2 preserva 100% da árvore visível do projeto, incluindo inbox/, inbox/references/, hf/, derived/, renders/, recipe/ e diretórios vazios. Usa CAS SHA-256 e bundle Zstd 3, com verificação integral antes de liberar o SSD. WARM v2 → HOT restaura a árvore e retém a geração para rollback. COLD v2 guarda recipe/ e, por padrão, os renders em cold.tar.zst com seus caminhos relativos preservados. Com keep_renders_in_cold=False, guarda só recipe/."""
         res = storage_manager.transition_tier(settings, project_id, target_tier, keep_renders_in_cold=keep_renders_in_cold)  # type: ignore[arg-type]
         return json.dumps(res, ensure_ascii=False, indent=2)
 
     @mcp.tool()
     def m8_storage_hydrate_check(project_id: str) -> str:
-        """Verifica manifesto sha256 para reidratar um projeto COLD/WARM de volta para HOT."""
+        """Confere os originais esperados pelo manifesto disponível, principalmente em COLD ou snapshots S3 legados v1. Use o resultado para orientar a reidratação manual. WARM v2 preserva integralmente o inbox/ visível e o restaura ao voltar para HOT."""
         return json.dumps(storage_manager.verify_hydrate_inputs(settings, project_id), ensure_ascii=False, indent=2)
 
     @mcp.tool()

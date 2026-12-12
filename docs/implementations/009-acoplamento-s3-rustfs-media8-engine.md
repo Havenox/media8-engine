@@ -3,6 +3,8 @@
 **Autor:** Eduardo Nascimento (Havenox)\
 **Data:** 08/12/2026
 
+Registro histórico do formato S3 v1. O contrato atual está no [Plano 014](plano-014-storage-warm-fiel-e-cas.md).
+
 ---
 
 ## 🚀 Desafio de Engenharia

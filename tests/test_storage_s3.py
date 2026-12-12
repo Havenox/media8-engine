@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -154,78 +155,124 @@ def test_local_ssd_roundtrip(tmp_path: Path) -> None:
     assert not (cfg.projects_dir / "proj_local").exists()
 
 
+def _seed_legacy(client, bucket, slug, files):
+    def put(path, data):
+        sha = hashlib.sha256(data).hexdigest()
+        client.buckets[bucket][f"{slug}/{path}"] = data, {"sha256": sha}
+        return {"rel_path": path, "size_bytes": len(data), "sha256": sha}
+
+    entries = [put(path, data) for path, data in files.items()]
+    put("recipe/transfer_manifest.json", json.dumps({"project_id": slug, "files": entries}).encode())
+
+
 def test_legacy_s3_reader_and_purge_preserve_the_v1_contract(tmp_path: Path) -> None:
     cfg = _make_settings(tmp_path, backend="s3")
-    _seed_project(cfg, "proj_s3")
     s3 = FakeS3Client()
-
-    # 1. HOT -> WARM
-    res_warm = storage_manager._transition_legacy(cfg, "proj_s3", "WARM", s3_client=s3)
-    assert res_warm["changed"] is True
-    assert res_warm["from_tier"] == "HOT"
-    assert res_warm["to_tier"] == "WARM"
-    assert res_warm["backend"] == "s3"
-    assert res_warm["path"] == "s3://m8studio-warm/proj_s3"
-    assert not (cfg.projects_dir / "proj_s3").exists()
-    assert "proj_s3/derived/cut.mp4" in s3.buckets["m8studio-warm"]
-    assert "proj_s3/recipe/transfer_manifest.json" in s3.buckets["m8studio-warm"]
-    assert "proj_s3/inbox/raw.mov" not in s3.buckets["m8studio-warm"]
-
+    recipe = {
+        "recipe/project.spec.json": b"{}",
+        "recipe/inbox_manifest.json": b'{"files":[{"rel_path":"raw.mov","size_bytes":10,"sha256":"example"}]}',
+        "renders/final.mp4": b"rendition",
+    }
+    _seed_legacy(s3, cfg.s3_bucket_warm, "warm-v1", {**recipe, "hf/index.html": b"<html></html>"})
+    _seed_legacy(s3, cfg.s3_bucket_cold, "cold-v1", recipe)
     listed = storage_manager.list_all_projects(cfg, s3_client=s3)
-    assert len(listed) == 1 and listed[0]["tier"] == "WARM"
-
-    # 2. WARM -> COLD (apaga m8studio-warm após validar m8studio-cold)
-    res_cold = storage_manager._transition_legacy(cfg, "proj_s3", "COLD", keep_renders_in_cold=True, s3_client=s3)
-    assert res_cold["tier"] == "COLD"
-    assert res_cold["path"] == "s3://m8studio-cold/proj_s3"
-    assert not any(k.startswith("proj_s3/") for k in s3.buckets["m8studio-warm"])
-    assert "proj_s3/recipe/project.spec.json" in s3.buckets["m8studio-cold"]
-    assert "proj_s3/renders/final.mp4" in s3.buckets["m8studio-cold"]
-    assert "proj_s3/derived/cut.mp4" not in s3.buckets["m8studio-cold"]
-
-    # Hydrate check em COLD lê inbox_manifest.json do S3 mesmo após reabertura prévia com inbox vazia
-    storage_manager.transition_tier(cfg, "proj_s3", "HOT", s3_client=s3)
-    storage_manager._transition_legacy(cfg, "proj_s3", "COLD", keep_renders_in_cold=True, s3_client=s3)
-    hyd_missing = storage_manager.verify_hydrate_inputs(cfg, "proj_s3", s3_client=s3)
-    assert hyd_missing["manifest_found"] is True
-    assert hyd_missing["ready_to_hydrate"] is False
-    assert hyd_missing["missing"][0]["rel_path"] == "raw.mov"
-
-    # 3. COLD -> HOT (restaura para SSD e apaga m8studio-cold)
-    res_hot = storage_manager.transition_tier(cfg, "proj_s3", "HOT", s3_client=s3)
-    assert res_hot["tier"] == "HOT"
-    assert res_hot["provenance"] == "legacy"
-    assert (cfg.projects_dir / "proj_s3" / "recipe" / "project.spec.json").is_file()
-    assert (cfg.projects_dir / "proj_s3" / "renders" / "final.mp4").is_file()
-    assert not any(k.startswith("proj_s3/") for k in s3.buckets["m8studio-cold"])
-
-    # 4. HOT -> WARM -> PURGE_TOTAL direto no bucket S3
-    storage_manager._transition_legacy(cfg, "proj_s3", "WARM", s3_client=s3)
-    purged = storage_manager.purge_total(cfg, "proj_s3", confirm=True, confirm_slug="proj_s3", s3_client=s3)
+    assert {item["tier"] for item in listed} == {"WARM", "COLD"}
+    for slug in ("warm-v1", "cold-v1"):
+        hyd = storage_manager.verify_hydrate_inputs(cfg, slug, s3_client=s3)
+        assert hyd["manifest_found"] and not hyd["ready_to_hydrate"]
+        assert hyd["missing"][0]["rel_path"] == "raw.mov"
+    hot = storage_manager.transition_tier(cfg, "cold-v1", "HOT", s3_client=s3)
+    assert hot["tier"] == "HOT" and hot["provenance"] == "legacy"
+    assert not hot["original_inputs_attested"]
+    assert (cfg.projects_dir / "cold-v1" / "renders" / "final.mp4").read_bytes() == b"rendition"
+    purged = storage_manager.purge_total(cfg, "warm-v1", confirm=True, confirm_slug="warm-v1", s3_client=s3)
     assert purged["backend"] == "s3"
-    assert not s3.buckets["m8studio-warm"]
-    assert not s3.buckets["m8studio-cold"]
+    assert not any(s3.buckets.values())
 
 
 def test_s3_integrity_failure_preserves_source(tmp_path: Path) -> None:
     cfg = _make_settings(tmp_path, backend="s3")
-    proj = _seed_project(cfg, "proj_guard")
     s3 = FakeS3Client()
-
-    # Falha na validação de destino ao arquivar -> NÃO apaga o SSD local
-    s3.corrupt_next_head_sha = True
-    with pytest.raises(RuntimeError, match="sha256"):
-        storage_manager._transition_legacy(cfg, "proj_guard", "WARM", s3_client=s3)
-    assert proj.is_dir() and (proj / "inbox" / "raw.mov").is_file()
-
-    # Arquiva limpo e corrompe download na volta -> NÃO apaga o bucket WARM nem cria HOT parcial
-    storage_manager._transition_legacy(cfg, "proj_guard", "WARM", s3_client=s3)
-    assert not proj.exists()
+    _seed_legacy(s3, cfg.s3_bucket_warm, "proj_guard", {"derived/cut.mp4": b"original"})
     s3.corrupt_next_download = True
     with pytest.raises(RuntimeError, match="SHA-256"):
         storage_manager.transition_tier(cfg, "proj_guard", "HOT", s3_client=s3)
-    assert not proj.exists()
-    assert "proj_guard/derived/cut.mp4" in s3.buckets["m8studio-warm"]
+    assert not (cfg.projects_dir / "proj_guard").exists()
+    assert "proj_guard/derived/cut.mp4" in s3.buckets[cfg.s3_bucket_warm]
+
+
+@pytest.mark.parametrize("tier", ["WARM", "COLD"])
+def test_legacy_helper_refuses_s3_writes(tmp_path, tier):
+    cfg, s3 = _make_settings(tmp_path), FakeS3Client()
+    source = _seed_project(cfg, "legacy-refusal")
+    with pytest.raises(ValueError, match="só restaura para HOT"):
+        storage_manager._transition_legacy(cfg, source.name, tier, s3_client=s3)
+    assert (source / "inbox/raw.mov").is_file()
+    assert not any(s3.buckets.values())
+
+
+@pytest.mark.parametrize("transport", ["rest", "mcp"])
+@pytest.mark.parametrize("destination", ["WARM", "COLD", "WARM-to-COLD", "v1-to-COLD"])
+def test_public_s3_transition_writes_only_v2(tmp_path, monkeypatch, transport, destination):
+    cfg, s3 = _make_settings(tmp_path), FakeS3Client()
+    monkeypatch.setattr(storage_manager, "_create_s3_client", lambda _: s3)
+    slug = "contract"
+    original_files = {
+        "inbox/raw.mov": b"raw footage",
+        "inbox/references/reference.mp4": b"reference",
+    }
+    if destination == "v1-to-COLD":
+        _seed_legacy(s3, cfg.s3_bucket_warm, slug, {"recipe/project.spec.json": b"{}"})
+    else:
+        root = _seed_project(cfg, slug)
+        for path, data in original_files.items():
+            dest = root / path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
+        (root / "inbox" / "empty").mkdir()
+
+    upload = s3.upload_file
+
+    def v2_upload(filename, bucket, key, **kwargs):
+        assert key.startswith("v2/"), key
+        return upload(filename, bucket, key, **kwargs)
+
+    monkeypatch.setattr(s3, "upload_file", v2_upload)
+    with TestClient(create_app(cfg)) as http:
+        def transition(tier):
+            request = {"target_tier": tier}
+            if transport == "rest":
+                response = http.post(f"/v1/projects/{slug}/storage/transition", json=request)
+                assert response.status_code == 200, response.text
+                return response.json()
+            response = http.post("/mcp/", headers={"Accept": "application/json, text/event-stream"}, json={
+                "jsonrpc": "2.0", "method": "tools/call", "id": 1,
+                "params": {"name": "m8_storage_transition", "arguments": {"project_id": slug, **request}},
+            })
+            assert response.status_code == 200, response.text
+            result = response.json()["result"]
+            assert not result.get("isError"), result
+            return json.loads(result["content"][0]["text"])
+
+        if destination == "WARM-to-COLD":
+            assert transition("WARM")["storage_format"] == "v2"
+        tier = destination.split("-to-")[-1]
+        result = transition(tier)
+        assert result["storage_format"] == "v2"
+        assert result["tier"] == tier
+        bucket = cfg.s3_bucket_warm if tier == "WARM" else cfg.s3_bucket_cold
+        assert all(key.startswith("v2/") for store in s3.buckets.values() for key in store)
+        manifest, = [data for key, (data, _) in s3.buckets[bucket].items() if key.endswith("/manifest.json")]
+        paths = {item["path"] for item in json.loads(manifest)["entries"]}
+        if tier == "WARM":
+            assert paths >= {*original_files, "inbox/empty"}
+            transition("HOT")
+            for path, data in original_files.items():
+                assert (root / path).read_bytes() == data
+            assert (root / "inbox" / "empty").is_dir()
+        else:
+            assert "recipe/project.spec.json" in paths
+            assert any(key.endswith("/cold.tar.zst") for key in s3.buckets[bucket])
 
 
 def test_invalid_backend_and_health_contract(tmp_path: Path) -> None:

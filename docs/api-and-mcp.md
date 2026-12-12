@@ -36,8 +36,8 @@ Desde a `1.4.0`, as rotas de tier e os comandos atuais aceitam projetos S3 v1 e 
 | `GET` | `/v1/projects` | Lista projetos nos tiers disponíveis. | API |
 | `POST` | `/v1/projects/{project_id}/init` | Inicializa um projeto no SSD. | API |
 | `GET` | `/v1/projects/{project_id}/storage` | Lê tier, estatísticas e manifesto. | API |
-| `POST` | `/v1/projects/{project_id}/storage/transition` | Executa transição explícita de tier. | API |
-| `GET` | `/v1/projects/{project_id}/storage/hydrate-check` | Confere entradas para hidratação pelo manifesto. | API |
+| `POST` | `/v1/projects/{project_id}/storage/transition` | Em S3, grava somente v2. WARM preserva a árvore visível completa. COLD guarda a receita e, por padrão, os renders em seus caminhos originais. | API |
+| `GET` | `/v1/projects/{project_id}/storage/hydrate-check` | Confere originais pelo manifesto, sobretudo para COLD e S3 legado v1. | API |
 | `POST` | `/v1/projects/{project_id}/storage/purge-total` | Remove o projeto em todos os tiers mediante confirmação de slug. | API |
 | `POST` | `/v1/projects/{project_id}/upload` | Envia arquivo multipart para o workspace. | API |
 | `POST` | `/v1/projects/{project_id}/upload-raw` | Envia arquivo como corpo binário. | API |
@@ -130,8 +130,8 @@ Transporte Streamable HTTP em `/mcp/`. Configure o Bearer da engine no cliente q
 | `m8_scene_compile_hyperframes` | `project_id, spec, force_unlocked_only?` | Compila cenas HTML/GSAP em 3 camadas (edit-preset + Brand-Kit + overrides) preservando cenas locked. |
 | `m8_project_approve` | `project_id, composition_hash, approval_note, approved_by?, acknowledge_qa_warnings?` | Registra o aval que o editor deu no chat para a revisão. |
 | `m8_render_and_qa` | `project_id, quality?, output_name?, soundtrack_path?, run_qa?, visual_qa_mode?, autopilot_authorized?, authorization_note?, async_job?, batch_id?` | Renderiza no hf-renderer GPU (:9847), aplica mixagem (-14 LUFS) opcional e valida via qa-gate. Com async_job=True retorna job_id imediato. |
-| `m8_storage_transition` | `project_id, target_tier, keep_renders_in_cold?` | Move explicitamente o projeto entre HOT, WARM (purga inbox/) e COLD (mantém só recipe/). |
-| `m8_storage_hydrate_check` | `project_id` | Verifica manifesto sha256 para reidratar um projeto COLD/WARM de volta para HOT. |
+| `m8_storage_transition` | `project_id, target_tier, keep_renders_in_cold?` | Move explicitamente o projeto entre HOT, WARM e COLD. Em S3, WARM v2 preserva 100% da árvore visível do projeto, incluindo inbox/, inbox/references/, hf/, derived/, renders/, recipe/ e diretórios vazios. Usa CAS SHA-256 e bundle Zstd 3, com verificação integral antes de liberar o SSD. WARM v2 → HOT restaura a árvore e retém a geração para rollback. COLD v2 guarda recipe/ e, por padrão, os renders em cold.tar.zst com seus caminhos relativos preservados. Com keep_renders_in_cold=False, guarda só recipe/. |
+| `m8_storage_hydrate_check` | `project_id` | Confere os originais esperados pelo manifesto disponível, principalmente em COLD ou snapshots S3 legados v1. Use o resultado para orientar a reidratação manual. WARM v2 preserva integralmente o inbox/ visível e o restaura ao voltar para HOT. |
 | `m8_purge_total` | `project_id, confirm, confirm_slug` | Apaga 100% do projeto. Requer confirm=True e confirm_slug == project_id. |
 | `m8_project_files` | `project_id, scope?` | Lista arquivos e links de download de um projeto HOT (inbox, derived, recipe, hf, renders). |
 | `m8_project_words` | `project_id, start?, end?, source?` | Retorna palavras com timestamps (onda ou whisperx) e pontos de corte do projeto. |

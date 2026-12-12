@@ -389,6 +389,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/v1/projects/{project_id}/storage/transition", dependencies=[Depends(require_api_key)])
     def storage_transition(project_id: str, req: StorageTransitionRequest):
+        """Em S3, WARM v2 preserva a árvore visível inteira, incluindo inbox/, inbox/references/ e diretórios vazios, com CAS SHA-256 e bundle Zstd 3. WARM v2 → HOT retém a geração de rollback. COLD v2 guarda recipe/ e, por padrão, renders nos caminhos originais. Com keep_renders_in_cold=false, guarda só recipe/."""
         _validate_id(project_id)
         try:
             return storage_manager.transition_tier(cfg, project_id, req.target_tier, keep_renders_in_cold=req.keep_renders_in_cold)
@@ -405,6 +406,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/v1/projects/{project_id}/storage/hydrate-check", dependencies=[Depends(require_api_key)])
     def storage_hydrate_check(project_id: str):
+        """Confere originais pelo manifesto disponível, principalmente em COLD e snapshots S3 legados v1. WARM v2 devolve o inbox/ preservado ao voltar para HOT."""
         _validate_id(project_id)
         try:
             return storage_manager.verify_hydrate_inputs(cfg, project_id)

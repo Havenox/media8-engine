@@ -392,110 +392,6 @@ def _stage_local_snapshot(
     )
 
 
-def _s3_upload_dir_verified(
-    client: Any,
-    bucket: str,
-    project_id: str,
-    stage_dir: Path,
-) -> dict[str, Any]:
-    transfer_cfg = _s3_transfer_config()
-    manifest_rel = "recipe/transfer_manifest.json"
-    files = sorted(
-        p
-        for p in stage_dir.rglob("*")
-        if p.is_file() and p.relative_to(stage_dir).as_posix() != manifest_rel
-    )
-    manifest_entries: list[dict[str, Any]] = []
-    for f in files:
-        rel = f.relative_to(stage_dir).as_posix()
-        manifest_entries.append(
-            {
-                "rel_path": rel,
-                "size_bytes": f.stat().st_size,
-                "sha256": _sha256(f),
-            }
-        )
-
-    manifest_path = stage_dir / "recipe" / "transfer_manifest.json"
-    manifest_path.parent.mkdir(parents=True, exist_ok=True)
-    manifest_path.write_text(
-        json.dumps(
-            {
-                "project_id": project_id,
-                "created_at": datetime.now(timezone.utc).isoformat(),
-                "files": manifest_entries,
-            },
-            indent=2,
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
-    )
-
-    upload_plan: list[tuple[Path, str, int, str]] = [
-        (stage_dir / e["rel_path"], f"{project_id}/{e['rel_path']}", int(e["size_bytes"]), str(e["sha256"]))
-        for e in manifest_entries
-    ]
-    upload_plan.append(
-        (
-            manifest_path,
-            f"{project_id}/{manifest_rel}",
-            manifest_path.stat().st_size,
-            _sha256(manifest_path),
-        )
-    )
-
-    expected_keys: dict[str, tuple[int, str]] = {}
-    for local_file, key, size_bytes, digest in upload_plan:
-        client.upload_file(
-            str(local_file),
-            bucket,
-            key,
-            ExtraArgs={"Metadata": {"sha256": digest, "size-bytes": str(size_bytes)}},
-            Config=transfer_cfg,
-        )
-        expected_keys[key] = (size_bytes, digest)
-
-    # Validação estrita no destino antes de autorizar remoção da origem
-    for key, (expected_size, expected_sha) in expected_keys.items():
-        head = client.head_object(Bucket=bucket, Key=key)
-        got_size = int(head["ContentLength"])
-        if got_size != expected_size:
-            raise RuntimeError(
-                f"Falha de integridade S3 (tamanho) em s3://{bucket}/{key}: esperado={expected_size}, obtido={got_size}"
-            )
-        meta_sha = (head.get("Metadata") or {}).get("sha256")
-        if meta_sha != expected_sha:
-            raise RuntimeError(
-                f"Falha de integridade S3 (sha256 metadata) em s3://{bucket}/{key}: esperado={expected_sha}, obtido={meta_sha}"
-            )
-
-    listed = _s3_list_objects(client, bucket, f"{project_id}/")
-    stale_keys = [o["Key"] for o in listed if o["Key"] not in expected_keys]
-    for idx in range(0, len(stale_keys), 1000):
-        resp = client.delete_objects(
-            Bucket=bucket,
-            Delete={"Objects": [{"Key": k} for k in stale_keys[idx : idx + 1000]], "Quiet": False},
-        )
-        if resp.get("Errors"):
-            raise RuntimeError(f"Erro removendo resíduos em s3://{bucket}/{project_id}/: {resp['Errors']}")
-
-    final_listed = _s3_list_objects(client, bucket, f"{project_id}/")
-    if len(final_listed) != len(expected_keys):
-        raise RuntimeError(
-            f"Contagem divergente em s3://{bucket}/{project_id}/: esperado={len(expected_keys)}, obtido={len(final_listed)}"
-        )
-    expected_total_bytes = sum(sz for sz, _ in expected_keys.values())
-    got_total_bytes = sum(int(o["Size"]) for o in final_listed)
-    if got_total_bytes != expected_total_bytes:
-        raise RuntimeError(
-            f"Volume total divergente em s3://{bucket}/{project_id}/: esperado={expected_total_bytes}, obtido={got_total_bytes}"
-        )
-    return {
-        "files_verified": len(expected_keys),
-        "bytes_verified": got_total_bytes,
-    }
-
-
 def _s3_download_prefix_verified(
     client: Any,
     bucket: str,
@@ -617,6 +513,8 @@ def _transition_legacy(
     s3_client: Any | None = None,
 ) -> dict[str, Any]:
     use_s3 = _is_s3_backend(settings)
+    if use_s3 and target_tier != "HOT":
+        raise ValueError("Em S3, o caminho legado só restaura para HOT")
     client = (s3_client or _create_s3_client(settings)) if use_s3 else None
 
     loc = _locate_project(settings, project_id, s3_client=client)
@@ -665,10 +563,7 @@ def _transition_legacy(
             src_bucket = _s3_bucket_for_tier(settings, cur_tier)
             raw_dl = stage_root / f"{project_id}_dl_{uuid.uuid4().hex[:8]}"
             try:
-                only_subs: tuple[str, ...] | None = None
-                if target_tier == "COLD":
-                    only_subs = ("recipe", "renders") if keep_renders_in_cold else ("recipe",)
-                dl_info = _s3_download_prefix_verified(client, src_bucket, project_id, raw_dl, only_subpaths=only_subs)
+                dl_info = _s3_download_prefix_verified(client, src_bucket, project_id, raw_dl)
                 _stage_local_snapshot(
                     raw_dl,
                     stage_dir,
@@ -681,37 +576,24 @@ def _transition_legacy(
                 shutil.rmtree(raw_dl, ignore_errors=True)
 
         # 2. Escrever/validar destino e só então remover origem
-        if target_tier == "HOT":
-            hot_dir = _project_paths(settings, project_id)["hot"]
-            if hot_dir.exists():
-                raise FileExistsError(f"Destino HOT já existe em {hot_dir}")
-            restoring_dir = hot_dir.with_name(f".{project_id}.restoring")
-            shutil.rmtree(restoring_dir, ignore_errors=True)
-            shutil.move(str(stage_dir), str(restoring_dir))
-            (restoring_dir / "recipe" / "transfer_manifest.json").unlink(missing_ok=True)
-            restoring_dir.replace(hot_dir)
-            if not hot_dir.is_dir():
-                raise RuntimeError(f"Falha ao materializar projeto restaurado em {hot_dir}")
+        hot_dir = _project_paths(settings, project_id)["hot"]
+        if hot_dir.exists():
+            raise FileExistsError(f"Destino HOT já existe em {hot_dir}")
+        restoring_dir = hot_dir.with_name(f".{project_id}.restoring")
+        shutil.rmtree(restoring_dir, ignore_errors=True)
+        shutil.move(str(stage_dir), str(restoring_dir))
+        (restoring_dir / "recipe" / "transfer_manifest.json").unlink(missing_ok=True)
+        restoring_dir.replace(hot_dir)
+        if not hot_dir.is_dir():
+            raise RuntimeError(f"Falha ao materializar projeto restaurado em {hot_dir}")
 
-            if cur_kind == "s3":
-                src_bucket = _s3_bucket_for_tier(settings, cur_tier)
-                deleted_cnt, deleted_b = _s3_delete_prefix_verified(client, src_bucket, project_id)
-                integrity["source_removed"] = {"bucket": src_bucket, "objects": deleted_cnt, "bytes": deleted_b}
-            elif cur_dir is not None and cur_dir != hot_dir:
-                shutil.rmtree(cur_dir)
-        else:
-            dst_bucket = _s3_bucket_for_tier(settings, target_tier)
-            up_info = _s3_upload_dir_verified(client, dst_bucket, project_id, stage_dir)
-            integrity["upload"] = {"bucket": dst_bucket, **up_info}
+        if cur_kind == "s3":
+            src_bucket = _s3_bucket_for_tier(settings, cur_tier)
+            deleted_cnt, deleted_b = _s3_delete_prefix_verified(client, src_bucket, project_id)
+            integrity["source_removed"] = {"bucket": src_bucket, "objects": deleted_cnt, "bytes": deleted_b}
+        elif cur_dir is not None and cur_dir != hot_dir:
+            shutil.rmtree(cur_dir)
 
-            if cur_kind == "local" and cur_dir is not None:
-                shutil.rmtree(cur_dir)
-                integrity["source_removed"] = {"local_path": str(cur_dir)}
-            elif cur_kind == "s3":
-                src_bucket = _s3_bucket_for_tier(settings, cur_tier)
-                if src_bucket != dst_bucket:
-                    deleted_cnt, deleted_b = _s3_delete_prefix_verified(client, src_bucket, project_id)
-                    integrity["source_removed"] = {"bucket": src_bucket, "objects": deleted_cnt, "bytes": deleted_b}
     finally:
         shutil.rmtree(stage_dir, ignore_errors=True)
 

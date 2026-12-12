@@ -4,7 +4,7 @@ Auditoria do runtime Media8 Engine 1.3.0 e investigação de formatos de arquivo
 
 O Plano 014 entrou em produção com a engine `1.4.0` após validação em ambiente descartável. O operador aprovou a cobertura de arquivos regulares e diretórios padrão expostos pelo bind mount 9p, com ADS fora do snapshot e segundos inteiros truncados para o mtime restaurado nesse mount. O formato e os resultados ficam no [registro de implementação do Plano 014](../implementations/plano-014-storage-warm-fiel-e-cas.md).
 
-## Contrato observado
+## Contrato legado observado na engine 1.3.0
 
 | Transição | O que o código transfere | O que se perde ou muda |
 |---|---|---|
@@ -83,7 +83,7 @@ Cinco entradas ficaram fora da medição integral. Duas geraram WinError 1392 na
 | Menores que 1 MB | 7.237 arquivos · 0,589 GB |
 | A partir de 1 MB | 1.533 arquivos · 34,042 GB |
 
-O WARM atual excluiria os 190 arquivos de `inbox/` observados, 7,519 GB ou 21,7% do total. Todos os 158 projetos tiveram algum arquivo atualizado nos 30 dias anteriores à coleta. Esse inventário é o teto imediato de uma janela com os projetos ativos simultaneamente hibernados. O recorte de 28 projetos com nome de entrega final soma 27,987 GB brutos. Usa-se esse recorte como cenário operacional ilustrativo, pois presença de um MP4 com nome de entrega não equivale a aprovação nem autoriza transição.
+O WARM v1 excluiria os 190 arquivos de `inbox/` observados, 7,519 GB ou 21,7% do total. Todos os 158 projetos tiveram algum arquivo atualizado nos 30 dias anteriores à coleta. Esse inventário é o teto imediato de uma janela com os projetos ativos simultaneamente hibernados. O recorte de 28 projetos com nome de entrega final soma 27,987 GB brutos. Usa-se esse recorte como cenário operacional ilustrativo, pois presença de um MP4 com nome de entrega não equivale a aprovação nem autoriza transição.
 
 ## Benchmark de formatos
 
