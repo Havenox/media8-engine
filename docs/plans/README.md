@@ -6,3 +6,4 @@
 - [Plano 012 — REA paralelo por episódio e FFmpeg na GPU](012-rea-paralelo-por-episodio-e-ffmpeg-gpu.md)
 - [Plano 013 — Render, QA e WhisperX](013-render-visual-qa-e-whisperx.md)
 - [Plano 014 — WARM fiel e otimização do NAS](014-storage-warm-fiel-e-otimizacao-nas.md)
+- [Plano 015 — Deduplicação HOT e Portaria de Mídia](015-dedup-hot-e-portaria-midia.md)

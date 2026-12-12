@@ -41,6 +41,7 @@ Desde a `1.4.0`, as rotas de tier e os comandos atuais aceitam projetos S3 v1 e 
 | `POST` | `/v1/projects/{project_id}/storage/purge-total` | Remove o projeto em todos os tiers mediante confirmação de slug. | API |
 | `POST` | `/v1/projects/{project_id}/upload` | Envia arquivo multipart para o workspace. | API |
 | `POST` | `/v1/projects/{project_id}/upload-raw` | Envia arquivo como corpo binário. | API |
+| `POST` | `/v1/projects/{project_id}/media/preflight` | Confere destino, papel, espaço e identidade por SHA-256 antes do upload. | API |
 | `GET` | `/v1/projects/{project_id}/files` | Lista arquivos por escopo. | API |
 | `GET` | `/v1/projects/{project_id}/download` | Baixa um arquivo pelo caminho relativo. | API |
 | `GET` | `/v1/projects/{project_id}/renders/{filename}` | Entrega um arquivo de render. | API |
@@ -82,6 +83,19 @@ Desde a `1.4.0`, as rotas de tier e os comandos atuais aceitam projetos S3 v1 e 
 | `POST` | `/v1/projects/{project_id}/render` | Renderiza a revisão, com QA quando solicitada. | API |
 | `POST` | `/v1/projects/{project_id}/qa` | Aplica QA técnica a um render. | API |
 
+
+### Preflight e recibo de mídia
+
+Inicialize ou restaure o projeto para HOT. Envie `role` (`inbox`, `asset`, `reference` ou `recipe`), `size_bytes`, `sha256` e `filename` ou `target_rel`. O caminho em `target_rel` é relativo ao projeto. `overwrite` tem valor padrão `false`. `idempotency_key` é opcional, e a identidade estável vem do projeto, papel, tamanho e SHA-256.
+
+| Resultado | Contrato |
+| --- | --- |
+| `200 reused` | O índice contém uma identidade confirmada e o tamanho e SHA-256 atuais do arquivo conferem. O recibo inclui `stored_path`, que pode indicar um nome diferente do solicitado. |
+| `200 upload_required` | O destino e o espaço disponível passaram na conferência. A resposta informa `target`, `subdir`, `filename`, tamanho, SHA e caminho planejado. O upload repete os controles de destino e integridade. |
+| `409 destination_conflict` | `detail` inclui `stored_path` e `stored_sha256` do arquivo em conflito. A substituição de um destino ocupado tem prioridade com `overwrite=true`. Projetos em WARM ou COLD também retornam `409`. |
+| `404`, `413`, `507` | Projeto inexistente, limite de upload excedido ou espaço insuficiente, respectivamente. |
+
+`upload` e `upload-raw` mantêm os campos anteriores e acrescentam `stored_path`, `original_sha256`, `stored_sha256`, `role`, `reused` e `action`. Use o `stored_path` retornado para referências em receitas, mesmo quando o nome pedido for outro. O render REST/MCP aceita `retain_intermediate=true` para preservar o bruto quando houver mixagem. [Plano 015A](implementations/plano-015a-dedup-hot-e-preflight.md)
 
 ### Download e normalização
 

@@ -32,6 +32,10 @@ Na produção, `SCHEDULER_VRAM_BUDGET_MB=9500` limita a admissão da RTX 5070 e 
 
 ## Ingestão de mídia e GPU primeiro
 
+O índice `recipe/media_identity.json` registra, por projeto e papel, os SHA-256 e tamanhos de origem e destino, o caminho publicado e seus aliases. O preflight só confirma reuso após reler o arquivo em HOT. Os uploads validam o hash do corpo, serializam a publicação no projeto e atualizam o índice por substituição atômica. O fence de storage cobre a operação. O índice acompanha o WARM v2 na árvore do projeto e pode ser usado imediatamente após o retorno a HOT. [Plano 015A](implementations/plano-015a-dedup-hot-e-preflight.md)
+
+O recorte base, os B-rolls e os cutouts usam `hf/assets/cut.mp4`, `hf/assets/stock/` e `hf/assets/cutouts/`. Os consumidores e as listagens aceitam a estrutura legada. O render publica a entrega por rename no volume de `renders/` após a validação. O Portão também publica nesse diretório e preserva o original durante a preparação do remux.
+
 A rede e a normalização têm limites independentes. O downloader usa `nvenc_fast` durante a codificação elegível. Prefere remux para faixas conformes e registra o motivo de fallback para CPU. O perfil padrão limita o menor lado a 1080 pixels para preservar Full HD nas duas orientações. [Política e auditoria de mídia](implementations/plano-009-gpu-first-download-fhd-paralelo.md)
 
 ## Armazenamento
