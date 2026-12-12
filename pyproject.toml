@@ -18,6 +18,8 @@ dependencies = [
   "mcp>=2.0.0,<3",
   "boto3>=1.35.0",
   "jsonschema>=4.23,<5",
+  "portalocker>=3.2,<4",
+  "zstandard>=0.23,<1",
 ]
 
 [project.optional-dependencies]

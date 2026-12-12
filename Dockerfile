@@ -60,6 +60,8 @@ RUN uv pip install --python /opt/venv/bin/python \
     "mcp>=2.0.0,<3" \
     "boto3>=1.35.0" \
     "jsonschema>=4.23,<5" \
+    "portalocker>=3.2,<4" \
+    "zstandard>=0.23,<1" \
     "pytest>=8.0"
 
 # 2. RapidOCR sem sobrescrever opencv-python-headless nem onnxruntime-gpu
