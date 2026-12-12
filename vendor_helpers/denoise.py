@@ -40,6 +40,7 @@ import re
 import shutil
 import subprocess
 import sys
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -170,6 +171,41 @@ def write_wav(path: Path, x: np.ndarray) -> None:
     tmp = path.with_name(f".tmp-{os.getpid()}-{path.name}")
     tmp.write_bytes(header + data)
     os.replace(tmp, path)
+
+
+# Persist reusable audio at 48 kHz in the 24-bit FLAC profile.
+FLAC = ["-c:a", "flac", "-sample_fmt", "s32", "-bits_per_raw_sample", "24", "-ar", SR, "-ac", 2]
+
+
+def write_profile(path: Path, samples: np.ndarray) -> None:
+    with NamedTemporaryFile(prefix=".profile-", suffix=".flac", dir=path.parent, delete=False) as file:
+        stage = Path(file.name)
+    try:
+        proc = subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "f32le", "-ar", str(SR), "-ac", "2",
+                               "-i", "-", *map(str, FLAC), str(stage)],
+                              input=np.ascontiguousarray(samples, dtype="<f4").tobytes(), capture_output=True)
+        if proc.returncode:
+            raise DenoiseError(proc.stderr.decode(errors="replace"))
+        stage.replace(path)
+    finally:
+        stage.unlink(missing_ok=True)
+
+
+def publish_flac(source: Path, destination: Path) -> None:
+    with NamedTemporaryFile(prefix=".voice-", suffix=".flac", dir=destination.parent, delete=False) as file:
+        stage = Path(file.name)
+    try:
+        shutil.copyfile(source, stage)
+        stage.replace(destination)
+    finally:
+        stage.unlink(missing_ok=True)
+
+
+
+def cached_audio(path: Path) -> Path:
+    legacy = path.with_suffix(".wav")
+    return legacy if not path.exists() and legacy.is_file() else path
+
 
 
 def read_audio(path: Path, af: str | None = None) -> np.ndarray:
@@ -366,7 +402,7 @@ def _profile_from_clip(stem: str, clip: np.ndarray, how: str, extra: float, spee
     elif how == "janelas" and speech_ref is not None and speech_ref - noise < SPEECH_GAP_MIN_DB:
         usable, reason = False, "não há trecho só de ruído (as partes mais quietas ainda têm voz)"
     if usable:
-        write_wav(wav, clip)
+        write_profile(wav, clip)
     return Profile(stem=stem, how=how, seconds=len(clip) / SR, noise_db=noise, extra_db=extra,
                    nf=nf_for(noise, extra) if noise is not None else None, usable=usable, speech_ref_db=speech_ref,
                    pause_seconds=pause_s, wav=wav if usable else None, reason=reason)
@@ -381,13 +417,14 @@ def learn_profile(src: Path, info: dict, channel_mode: str, edit_dir: Path | Non
     work.mkdir(parents=True, exist_ok=True)
     prefix = _profile_prefix(src)
     meta_path = work / f"{prefix}{key}.json"
-    wav = work / f"{prefix}{key}.wav"
+    wav = work / f"{prefix}{key}.flac"
+    cached = cached_audio(wav)
     meta = load_json(meta_path) if meta_path.exists() else None
-    if isinstance(meta, dict) and meta.get("key") == key and (not meta.get("usable") or wav.exists()):
+    if isinstance(meta, dict) and meta.get("key") == key and (not meta.get("usable") or cached.exists()):
         return Profile(stem=src.stem, how=meta["how"], seconds=meta["seconds"], noise_db=meta["noise_db"],
                        extra_db=meta["extra_db"], nf=meta["nf"], usable=meta["usable"],
                        speech_ref_db=meta.get("speech_ref_db"), pause_seconds=meta.get("pause_seconds", 0.0),
-                       wav=wav if meta["usable"] else None, reason=meta.get("reason", ""))
+                       wav=cached if meta["usable"] else None, reason=meta.get("reason", ""))
     pause_total = sum(b - a for a, b in pauses)
     picks = pick_pauses(pauses) if pause_total >= PROFILE_MIN_S else []
     an = stream_analysis(src, channel_mode, duration, picks)
@@ -398,7 +435,8 @@ def learn_profile(src: Path, info: dict, channel_mode: str, edit_dir: Path | Non
                                   pause_total, wav)
     legacy = re.compile(rf"profile_{re.escape(src.stem)}_[0-9a-f]{{16}}\.(json|wav)")    # names before the path hash
     for old in work.glob("profile_*"):
-        if (old.name.startswith(prefix) and not old.name.startswith(prefix + key)) or legacy.fullmatch(old.name):
+        if old.suffix != ".wav" and ((old.name.startswith(prefix) and not old.name.startswith(prefix + key))
+                                       or legacy.fullmatch(old.name)):
             old.unlink(missing_ok=True)
     save_json(meta_path, {"key": key, "source": str(src), **prof.as_dict()})
     return prof
@@ -465,44 +503,44 @@ def self_test(work: Path) -> dict:
         a = int(0.5 * SR)
         sig[a:a + len(chirp), 0] += chirp
         sig = sig.repeat(2, axis=1).astype(np.float32)
-        clip_wav, sig_wav = work / "selftest_clip.wav", work / "selftest_sig.wav"
-        write_wav(clip_wav, clip)
-        write_wav(sig_wav, sig)
-        L, n = len(clip), len(sig)
-        nf = nf_for(-40.0)
+        with TemporaryDirectory(prefix="m8-denoise-selftest-") as temp:
+            scratch = Path(temp)
+            clip_wav, sig_wav = scratch / "clip.wav", scratch / "signal.wav"
+            write_wav(clip_wav, clip)
+            write_wav(sig_wav, sig)
+            L, n = len(clip), len(sig)
+            nf = nf_for(-40.0)
 
-        def run(core: str) -> np.ndarray:
-            graph = (f"[1:a]aformat=sample_fmts=flt:channel_layouts=stereo[nz];"
-                     f"[0:a]aformat=sample_fmts=flt:channel_layouts=stereo[v];[nz][v]concat=n=2:v=0:a=1,{core}[out]")
-            proc = run_ffmpeg(["-v", "error", "-i", sig_wav, "-i", clip_wav, "-filter_complex", graph, "-map", "[out]",
-                               "-f", "f32le", "-ar", SR, "-ac", 2, "-"], "testar a limpeza de ruído")
-            return f32_stereo(proc.stdout)[:, 0].astype(np.float64)
+            def run(core: str) -> np.ndarray:
+                graph = (f"[1:a]aformat=sample_fmts=flt:channel_layouts=stereo[nz];"
+                         f"[0:a]aformat=sample_fmts=flt:channel_layouts=stereo[v];[nz][v]concat=n=2:v=0:a=1,{core}[out]")
+                proc = run_ffmpeg(["-v", "error", "-i", sig_wav, "-i", clip_wav, "-filter_complex", graph, "-map", "[out]",
+                                   "-f", "f32le", "-ar", SR, "-ac", 2, "-"], "testar a limpeza de ruído")
+                return f32_stereo(proc.stdout)[:, 0].astype(np.float64)
 
-        ref = run(HIGHPASS)
-        out = run(denoise_head(L, NR["leve"], nf))
-        if len(out) != L + n or len(ref) != L + n:
-            raise DenoiseError(f"o filtro mudou o número de amostras ({len(out)} em vez de {L + n})")
-        r = ref[L + a - 2400: L + a + len(chirp) + 2400]
-        o = out[L + a - 2400: L + a + len(chirp) + 2400 + 6000]
-        dots = np.correlate(o, r, mode="valid")
-        energy = np.concatenate([[0.0], np.cumsum(o * o)])
-        norms = np.sqrt(energy[len(r):] - energy[:-len(r)]) * float(np.sqrt(np.sum(r * r))) + 1e-12
-        corr = dots / norms[: len(dots)]
-        lag = int(np.argmax(corr))
-        best = float(corr[lag])
-        if best < 0.8:
-            raise DenoiseError(f"não achei o atraso do filtro (correlação {best:.2f})")
-        q0, q1 = L + int(0.05 * SR), L + int(0.45 * SR)
-        drop = db(float(np.mean(out[q0 + lag:q1 + lag] ** 2))) - db(float(np.mean(ref[q0:q1] ** 2)))
-        if drop > -3.0:
-            raise DenoiseError(f"o ruído de teste só baixou {drop:.1f} dB")
-        result.update(ok=True, delay=int(lag), drop_db=round(drop, 1), correlation=round(best, 3))
+            ref = run(HIGHPASS)
+            out = run(denoise_head(L, NR["leve"], nf))
+            if len(out) != L + n or len(ref) != L + n:
+                raise DenoiseError(f"o filtro mudou o número de amostras ({len(out)} em vez de {L + n})")
+            r = ref[L + a - 2400: L + a + len(chirp) + 2400]
+            o = out[L + a - 2400: L + a + len(chirp) + 2400 + 6000]
+            dots = np.correlate(o, r, mode="valid")
+            energy = np.concatenate([[0.0], np.cumsum(o * o)])
+            norms = np.sqrt(energy[len(r):] - energy[:-len(r)]) * float(np.sqrt(np.sum(r * r))) + 1e-12
+            corr = dots / norms[: len(dots)]
+            lag = int(np.argmax(corr))
+            best = float(corr[lag])
+            if best < 0.8:
+                raise DenoiseError(f"não achei o atraso do filtro (correlação {best:.2f})")
+            q0, q1 = L + int(0.05 * SR), L + int(0.45 * SR)
+            drop = db(float(np.mean(out[q0 + lag:q1 + lag] ** 2))) - db(float(np.mean(ref[q0:q1] ** 2)))
+            if drop > -3.0:
+                raise DenoiseError(f"o ruído de teste só baixou {drop:.1f} dB")
+            result.update(ok=True, delay=int(lag), drop_db=round(drop, 1), correlation=round(best, 3))
     except DenoiseError as e:
         result["reason"] = str(e)
     except Exception as e:  # noqa: BLE001
         result["reason"] = f"{e.__class__.__name__}: {e}"
-    for name in ("selftest_clip.wav", "selftest_sig.wav"):
-        (work / name).unlink(missing_ok=True)
     save_json(cache, result)
     return result
 
@@ -654,6 +692,7 @@ def _loudness(path: Path) -> float | None:
 
 
 def _cached_voice(res: VoiceResult, voice: Path, meta_path: Path, key: str) -> bool:
+    voice = cached_audio(voice)
     cached = load_json(meta_path) if meta_path.exists() and voice.exists() else None
     if isinstance(cached, dict) and cached.get("key") == key:
         res.report.update({k: cached[k] for k in REPORT_KEYS if cached.get(k) is not None})
@@ -685,13 +724,13 @@ def _finish(res: VoiceResult, base: Path, voice: Path, edges: list[int], spans: 
     res.path = voice
     save_json(meta_path, {"key": key, **{k: report.get(k) for k in REPORT_KEYS}})
     for old in work.glob("voice_*"):
-        if key not in old.name:
+        if key not in old.name and old.suffix != ".wav":
             old.unlink(missing_ok=True)
 
 
 def build_voice(edit_dir: Path, base: Path, timeline: dict | None, fps: int, total: int, mode: str,
                 work: Path, jobs: int = 4, keep_temp: bool = False) -> VoiceResult:
-    """The cleaned voice track (48 kHz float stereo WAV, `total` samples) or path None when nothing was cleaned."""
+    """Return cached FLAC or legacy WAV. The legacy keep_temp argument is accepted."""
     edit_dir = Path(edit_dir)
     work.mkdir(parents=True, exist_ok=True)
     report = {"mode": mode, "applied": "off", "method": None, "noise_floor_before_db": None,
@@ -728,20 +767,20 @@ def build_voice(edit_dir: Path, base: Path, timeline: dict | None, fps: int, tot
             break
     if reason:
         warn(f"limpeza de ruído feita no som do corte, mais fraca que nas fontes: {reason}")
-        return _clean_cut(res, base, mode, delay, total, work, warn, keep_temp)
+        return _clean_cut(res, base, mode, delay, total, work, warn)
     try:
         return _from_sources(res, edit_dir, base, timeline or {}, segs, tl_fps, sources or {}, infos, mode, delay,
-                             total, work, jobs, keep_temp, warn)
+                             total, work, jobs, warn)
     except SyncMismatch as e:
         warn(f"limpeza de ruído feita no som do corte, mais fraca que nas fontes: {e}")
         report["sources"] = []
         report["sync_sources_refused"] = report.pop("sync", None)
-        return _clean_cut(res, base, mode, delay, total, work, warn, keep_temp)
+        return _clean_cut(res, base, mode, delay, total, work, warn)
 
 
 def _from_sources(res: VoiceResult, edit_dir: Path, base: Path, timeline: dict, segs: list[dict], tl_fps: int,
                   sources: dict[str, Path], infos: dict[str, dict], mode: str, delay: int, total: int, work: Path,
-                  jobs: int, keep_temp: bool, warn) -> VoiceResult:
+                  jobs: int, warn) -> VoiceResult:
     report = res.report
     report["method"] = "fontes"
     spf = SR // tl_fps
@@ -803,72 +842,67 @@ def _from_sources(res: VoiceResult, edit_dir: Path, base: Path, timeline: dict, 
 
     voice_key = _hash([VERSION, ffmpeg_version(), denoise_head(0, 0, 0), total, [(r["key"], r["delay_out"]) for r in ranges],
                        timeline.get("edl_sig"), timeline.get("rendered_at"), file_signature(base), rc.LOUDNORM])
-    voice = work / f"voice_{voice_key}.wav"
+    voice = work / f"voice_{voice_key}.flac"
     meta_path = work / f"voice_{voice_key}.json"
     if _cached_voice(res, voice, meta_path, voice_key):
         return res
 
-    tmp_dir = work / f"tmp_{voice_key}"
-    tmp_dir.mkdir(parents=True, exist_ok=True)
-
-    def render_range(r: dict) -> Path:
-        s = r["seg"]
-        out = tmp_dir / f"range_{s['id']}_{r['key']}.wav"
-        if modes[s["source"]] == "silent":
-            write_wav(out, np.zeros((r["samples"], 2), dtype=np.float32))
+    with TemporaryDirectory(prefix="m8-denoise-") as temp:
+        tmp_dir = Path(temp)
+        def render_range(r: dict) -> Path:
+            s = r["seg"]
+            out = tmp_dir / f"range_{s['id']}_{r['key']}.wav"
+            if modes[s["source"]] == "silent":
+                write_wav(out, np.zeros((r["samples"], 2), dtype=np.float32))
+                return out
+            prof = r["prof"]
+            clean = prof is not None and r["nr"] is not None
+            graph = range_graph(rc.wav_samples(prof.wav) if clean else None, r["nr"], prof.nf if clean else None,
+                                r["pre"], delay, r["samples"], s["gain_db"], modes[s["source"]], s["fade_in"], s["fade_out"])
+            script = tmp_dir / f"range_{s['id']}_{r['key']}.txt"
+            script.write_text(graph + "\n", encoding="utf-8")
+            need = r["pre"] + (delay if clean else 0) + r["samples"]
+            args = ["-v", "error", "-y", "-ss", f"{s['audio_src_start'] - r['pre'] / SR:.6f}", "-t", f"{need / SR + 0.5:.6f}",
+                    "-i", r["src"]]
+            if clean:
+                args += ["-i", prof.wav]
+            args += [*graph_args(script), "-map", "[out]", "-c:a", "pcm_f32le", "-ar", SR, "-ac", 2, out]
+            run_ffmpeg(args, f"limpar o ruído do trecho {s['id']}")
+            got = rc.wav_samples(out)
+            if got != r["samples"]:
+                raise DenoiseError(f"o trecho {s['id']} saiu com {got} amostras, esperava {r['samples']}")
             return out
-        prof = r["prof"]
-        clean = prof is not None and r["nr"] is not None
-        graph = range_graph(rc.wav_samples(prof.wav) if clean else None, r["nr"], prof.nf if clean else None,
-                            r["pre"], delay, r["samples"], s["gain_db"], modes[s["source"]], s["fade_in"], s["fade_out"])
-        script = tmp_dir / f"range_{s['id']}_{r['key']}.txt"
+
+        with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
+            wavs = list(pool.map(render_range, ranges))
+
+        mix = tmp_dir / "mix.wav"
+        inputs, chains, labels = [], [], []
+        for i, (r, w) in enumerate(zip(ranges, wavs)):
+            inputs += ["-i", w]
+            chains.append(f"[{i}:a]adelay=delays={r['delay_out']}S:all=1[a{i}]")
+            labels.append(f"[a{i}]")
+        if len(ranges) == 1:
+            graph = f"{chains[0]};[a0]apad=whole_len={total},atrim=end_sample={total}[out]"
+        else:
+            graph = (";".join(chains) + ";" + "".join(labels) + f"amix=inputs={len(ranges)}:normalize=0:duration=longest:"
+                     f"dropout_transition=0,apad=whole_len={total},atrim=end_sample={total}[out]")
+        script = tmp_dir / "mix.txt"
         script.write_text(graph + "\n", encoding="utf-8")
-        need = r["pre"] + (delay if clean else 0) + r["samples"]
-        args = ["-v", "error", "-y", "-ss", f"{s['audio_src_start'] - r['pre'] / SR:.6f}", "-t", f"{need / SR + 0.5:.6f}",
-                "-i", r["src"]]
-        if clean:
-            args += ["-i", prof.wav]
-        args += [*graph_args(script), "-map", "[out]", "-c:a", "pcm_f32le", "-ar", SR, "-ac", 2, out]
-        run_ffmpeg(args, f"limpar o ruído do trecho {s['id']}")
-        got = rc.wav_samples(out)
-        if got != r["samples"]:
-            raise DenoiseError(f"o trecho {s['id']} saiu com {got} amostras, esperava {r['samples']}")
-        return out
-
-    with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
-        wavs = list(pool.map(render_range, ranges))
-
-    mix = tmp_dir / "mix.wav"
-    inputs, chains, labels = [], [], []
-    for i, (r, w) in enumerate(zip(ranges, wavs)):
-        inputs += ["-i", w]
-        chains.append(f"[{i}:a]adelay=delays={r['delay_out']}S:all=1[a{i}]")
-        labels.append(f"[a{i}]")
-    if len(ranges) == 1:
-        graph = f"{chains[0]};[a0]apad=whole_len={total},atrim=end_sample={total}[out]"
-    else:
-        graph = (";".join(chains) + ";" + "".join(labels) + f"amix=inputs={len(ranges)}:normalize=0:duration=longest:"
-                 f"dropout_transition=0,apad=whole_len={total},atrim=end_sample={total}[out]")
-    script = tmp_dir / "mix.txt"
-    script.write_text(graph + "\n", encoding="utf-8")
-    run_ffmpeg(["-v", "error", "-y", *inputs, *graph_args(script), "-map", "[out]", "-c:a", "pcm_f32le", "-ar", SR,
-                "-ac", 2, mix], "juntar a voz limpa")
-    measured = rc.loudnorm_measure(mix)
-    tmp_voice = voice.with_name(".tmp-" + voice.name)
-    if measured:
-        L = rc.LOUDNORM
-        af = (f"loudnorm=I={L['I']}:TP={L['TP']}:LRA={L['LRA']}:measured_I={measured['input_i']}:"
-              f"measured_TP={measured['input_tp']}:measured_LRA={measured['input_lra']}:"
-              f"measured_thresh={measured['input_thresh']}:offset={measured['target_offset']}:linear=true,"
-              f"aresample={SR},apad=whole_len={total},atrim=end_sample={total}")
-        run_ffmpeg(["-v", "error", "-y", "-i", mix, "-af", af, "-c:a", "pcm_f32le", "-ar", SR, "-ac", 2, "-f", "wav",
-                    tmp_voice], "normalizar a voz limpa")
-    else:
-        os.replace(mix, tmp_voice)
-    os.replace(tmp_voice, voice)
-    if not keep_temp:
-        for d in work.glob("tmp_*"):
-            shutil.rmtree(d, ignore_errors=True)
+        run_ffmpeg(["-v", "error", "-y", *inputs, *graph_args(script), "-map", "[out]", "-c:a", "pcm_f32le", "-ar", SR,
+                    "-ac", 2, mix], "juntar a voz limpa")
+        measured = rc.loudnorm_measure(mix)
+        tmp_voice = tmp_dir / "voice.flac"
+        if measured:
+            L = rc.LOUDNORM
+            af = (f"loudnorm=I={L['I']}:TP={L['TP']}:LRA={L['LRA']}:measured_I={measured['input_i']}:"
+                  f"measured_TP={measured['input_tp']}:measured_LRA={measured['input_lra']}:"
+                  f"measured_thresh={measured['input_thresh']}:offset={measured['target_offset']}:linear=true,"
+                  f"aresample={SR},apad=whole_len={total},atrim=end_sample={total}")
+            run_ffmpeg(["-v", "error", "-y", "-i", mix, "-af", af, *FLAC, tmp_voice], "normalizar a voz limpa")
+        else:
+            run_ffmpeg(["-v", "error", "-y", "-i", mix, *FLAC, tmp_voice], "arquivar a voz limpa")
+        publish_flac(tmp_voice, voice)
     edges = [e for r in ranges for e in (r["delay_out"], r["delay_out"] + r["samples"])]
     # each range is compared where it plays alone: from the end of the previous range's audio to where the next one starts
     starts = [r["delay_out"] for r in ranges] + [total]
@@ -880,7 +914,7 @@ def _from_sources(res: VoiceResult, edit_dir: Path, base: Path, timeline: dict, 
     return res
 
 
-def _clean_cut(res: VoiceResult, base: Path, mode: str, delay: int, total: int, work: Path, warn, keep_temp: bool) -> VoiceResult:
+def _clean_cut(res: VoiceResult, base: Path, mode: str, delay: int, total: int, work: Path, warn) -> VoiceResult:
     """No usable sources: clean the cut's own audio with a profile from its quietest windows, always leve."""
     report = res.report
     report["method"] = "corte"
@@ -895,7 +929,7 @@ def _clean_cut(res: VoiceResult, base: Path, mode: str, delay: int, total: int, 
         return res
     an = stream_analysis(base, "stereo", float(info.get("duration") or 0.0), [])
     prof = _profile_from_clip("corte", _join(an["quiet"]), "janelas", FALLBACK_EXTRA_DB, an["speech_ref_db"], 0.0,
-                              work / f"profile_corte_{_hash([file_signature(base)])}.wav")
+                              work / f"profile_corte_{_hash([file_signature(base)])}.flac")
     entry = {"source": "corte", "file": base.name, "applied": "off", "profile": prof.as_dict(), "nr": None, "nf": prof.nf,
              "ranges": []}
     report["sources"].append(entry)
@@ -909,22 +943,19 @@ def _clean_cut(res: VoiceResult, base: Path, mode: str, delay: int, total: int, 
     report["applied"] = applied
     key = _hash([VERSION, ffmpeg_version(), denoise_head(0, 0, 0), "corte", file_signature(base), total, delay, prof.nf,
                  NR[applied]])
-    voice = work / f"voice_{key}.wav"
+    voice = work / f"voice_{key}.flac"
     meta_path = work / f"voice_{key}.json"
     if _cached_voice(res, voice, meta_path, key):
         return res
-    script = work / f"cut_{key}.txt"
-    script.write_text(whole_graph(rc.wav_samples(prof.wav), NR[applied], prof.nf, delay, total) + "\n",   # type: ignore[arg-type]
-                      encoding="utf-8")
-    tmp_voice = voice.with_name(".tmp-" + voice.name)
-    run_ffmpeg(["-v", "error", "-y", "-i", base, "-i", prof.wav, *graph_args(script), "-map", "[out]",
-                "-c:a", "pcm_f32le", "-ar", SR, "-ac", 2, "-f", "wav", tmp_voice], "limpar o ruído do corte")
-    os.replace(tmp_voice, voice)
-    if not keep_temp:
-        script.unlink(missing_ok=True)
-        for old in work.glob("profile_corte_*"):
-            if old != prof.wav and re.fullmatch(r"profile_corte_[0-9a-f]{16}\.wav", old.name):
-                old.unlink(missing_ok=True)
+    with TemporaryDirectory(prefix="m8-denoise-cut-") as temp:
+        scratch = Path(temp)
+        script = scratch / "cut.txt"
+        script.write_text(whole_graph(rc.wav_samples(prof.wav), NR[applied], prof.nf, delay, total) + "\n",
+                          encoding="utf-8")
+        tmp_voice = scratch / "voice.flac"
+        run_ffmpeg(["-v", "error", "-y", "-i", base, "-i", prof.wav, *graph_args(script), "-map", "[out]",
+                    *FLAC, tmp_voice], "limpar o ruído do corte")
+        publish_flac(tmp_voice, voice)
     _finish(res, base, voice, [], None, key, meta_path, work)
     return res
 

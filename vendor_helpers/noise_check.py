@@ -31,7 +31,8 @@ from common import now_iso, require_binary, save_json  # noqa: E402
 import denoise  # noqa: E402
 import voz_check  # noqa: E402
 
-VIDEO_EXT = {".mov", ".mp4", ".m4v", ".mkv", ".webm"}
+MEDIA_EXT = {".mov", ".mp4", ".m4v", ".mkv", ".webm", ".wav", ".flac", ".aiff", ".aif",
+             ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wma"}
 ORDER = {"limpo": 0, "leve": 1, "forte": 2}
 
 
@@ -47,7 +48,7 @@ def collect(paths: list[Path]) -> list[Path]:
     out: list[Path] = []
     for p in paths:
         if p.is_dir():
-            out += sorted(f for f in p.iterdir() if f.is_file() and f.suffix.lower() in VIDEO_EXT
+            out += sorted(f for f in p.iterdir() if f.is_file() and f.suffix.lower() in MEDIA_EXT
                           and not f.name.startswith("."))
         elif p.is_file():
             out.append(p)
@@ -97,7 +98,7 @@ def main() -> int:
         print(f"erro: {e}", file=sys.stderr)
         return 2
     if not videos:
-        print("erro: nenhum vídeo encontrado (.mov, .mp4, .m4v, .mkv, .webm)", file=sys.stderr)
+        print("erro: nenhum arquivo de áudio ou vídeo encontrado", file=sys.stderr)
         return 2
     first = paths[0] if paths[0].is_dir() else videos[0].parent
     edit_dir = (args.edit_dir.expanduser().absolute() if args.edit_dir else first / "edit")

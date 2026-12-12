@@ -33,6 +33,7 @@ import os
 import re
 import shutil
 import subprocess
+from tempfile import TemporaryDirectory
 import sys
 import unicodedata
 from pathlib import Path
@@ -339,10 +340,10 @@ def cmd_amostra(lib: Path, categoria: str, out: Path | None) -> Path:
         t += x.shape[1] / SR + gap.shape[1] / SR
     out = out or lib / "_amostras" / f"amostra_{cat}.mp3"
     out.parent.mkdir(parents=True, exist_ok=True)
-    wav = out.with_suffix(".wav")
-    write_wav(wav, np.hstack(parts))
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(wav), "-b:a", "192k", str(out)], check=True)
-    wav.unlink()
+    with TemporaryDirectory(prefix="m8-sfx-sample-") as directory:
+        wav = Path(directory) / "sample.wav"
+        write_wav(wav, np.hstack(parts))
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(wav), "-b:a", "192k", str(out)], check=True)
     out.with_suffix(".txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"{len(ts)} sons em {out} (tempo de cada um em {out.with_suffix('.txt').name})")
     return out

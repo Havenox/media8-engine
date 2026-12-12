@@ -77,6 +77,9 @@ def test_five_hot_writers_publish_only_canonical_media(tmp_path, monkeypatch):
         assert cut == root / "hf/assets/cut.mp4" and cut.is_file()
         assert (root / "recipe/cut_timeline.json").is_file()
         assert not (root / "derived/cut.mp4").exists()
+        clips = root / "derived/edit/clips"
+        assert list(clips.glob("*.flac"))
+        assert not list((root / "derived").rglob("*.wav"))
 
         broll = asset_curator.prepare_broll_asset(cfg, "canonical", source_path=camera, output_name="stock-all",
                                                   width=180)

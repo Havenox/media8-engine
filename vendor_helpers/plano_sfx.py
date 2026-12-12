@@ -189,7 +189,7 @@ def resolver_som(ref: str) -> Path | None:
     """woven:ID, kit:NOME, bib:ID, bib:categoria[:nome], nome solto ou caminho -> arquivo (ou None)"""
     ref = str(ref).strip()
     p = Path(os.path.expanduser(ref))
-    if p.suffix.lower() in (".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aif", ".aiff") and p.exists():
+    if p.suffix.lower() in (".wav", ".mp3", ".flac", ".ogg", ".opus", ".m4a", ".aif", ".aiff") and p.exists():
         return p.resolve()
     fonte, _, nome = ref.partition(":")
     if not nome:

@@ -47,6 +47,8 @@ import re
 import subprocess
 import sys
 import time
+from contextlib import ExitStack
+from tempfile import TemporaryDirectory
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from fractions import Fraction
@@ -55,7 +57,7 @@ from pathlib import Path
 from functools import lru_cache
 
 from common import (ASSETS_DIR, OUTPUT_FORMATS, file_signature, fmt_time, load_json, nominal_fps, now_iso,
-                    output_fps_for, probe_video, require_binary, save_json)
+                    ffprobe_json, output_fps_for, probe_video, require_binary, save_json)
 from common import has_ffmpeg_filter as _has_ffmpeg_filter
 from grade import check_filter, graded_chain, hdr_to_sdr_chain, resolve_grade
 
@@ -766,7 +768,11 @@ def count_frames(path: Path) -> int:
 
 
 def wav_samples(path: Path) -> int:
-    """Sample frames in a WAV by walking its chunks (the stdlib `wave` rejects float WAVs)."""
+    """Count sample frames in new FLAC caches and legacy float WAVs."""
+    if path.suffix.lower() == ".flac":
+        stream = next(s for s in ffprobe_json(path)["streams"] if s["codec_type"] == "audio")
+        ticks = Fraction(stream["time_base"]) * int(stream["duration_ts"]) * int(stream["sample_rate"])
+        return int(ticks)
     try:
         with open(path, "rb") as fh:
             if fh.read(4) != b"RIFF":
@@ -828,16 +834,21 @@ def extract(p: Plan, cfg: dict) -> Plan:
     p.key = hashlib.sha1(json.dumps(key_src, sort_keys=True).encode()).hexdigest()[:12]
     stem = f"{cfg['mode']}_{p.idx:03d}_{re.sub(r'[^A-Za-z0-9_-]', '_', p.rid)}_{p.key}"
     clips = cfg["clips_dir"]
-    p.video_path, p.audio_path, p.meta_path = clips / f"{stem}.mp4", clips / f"{stem}.wav", clips / f"{stem}.json"
+    p.video_path, p.audio_path, p.meta_path = clips / f"{stem}.mp4", clips / f"{stem}.flac", clips / f"{stem}.json"
+    legacy = p.audio_path.with_suffix(".wav")
     meta = load_json(p.meta_path)
-    if (isinstance(meta, dict) and meta.get("key") == p.key and p.video_path.exists() and p.audio_path.exists()):
+    if (isinstance(meta, dict) and meta.get("key") == p.key and p.video_path.exists()
+            and (p.audio_path.exists() or legacy.exists())):
+        if not p.audio_path.exists():
+            p.audio_path = legacy
         p.frames = int(meta["frames"])
         p.cached = True
         return p
 
     # A snapped start seeks a quarter frame early so that frame lands on the first output slot.
     pic_seek = max(0.0, p.pic_start - (0.25 / max(src_fps, fps) if p.pic_snapped else 0.0))
-    tmp_v, tmp_a = p.video_path.with_suffix(".part.mp4"), p.audio_path.with_suffix(".part.wav")
+    tmp_v, tmp_a = p.video_path.with_suffix(".part.mp4"), p.audio_path.with_suffix(".part.flac")
+    flac = ["-c:a", "flac", "-sample_fmt", "s32", "-bits_per_raw_sample", "24", "-ar", str(SR), "-ac", "2"]
 
     def run_extract(hw: bool) -> subprocess.CompletedProcess:
         cmd = ["ffmpeg", "-y", "-v", "error", "-nostdin"]
@@ -851,8 +862,7 @@ def extract(p: Plan, cfg: dict) -> Plan:
             cmd += ["-f", "lavfi", "-i", f"anullsrc=r={SR}:cl=stereo"]
             amap = "1:a:0"
         cmd += ["-map", "0:v:0", "-vf", vf, "-frames:v", str(p.frames), "-an", *enc, "-f", "mp4", str(tmp_v)]
-        cmd += ["-map", amap, "-af", af, "-vn", "-c:a", "pcm_f32le", "-ar", str(SR), "-ac", "2",
-                "-f", "wav", str(tmp_a)]
+        cmd += ["-map", amap, "-af", af, "-vn", *flac, str(tmp_a)]
         return subprocess.run(cmd, capture_output=True, text=True)
 
     use_hw = hwaccel_for(p.pic_src, p.pic_info)
@@ -884,7 +894,7 @@ def extract(p: Plan, cfg: dict) -> Plan:
             cmd += ["-ss", f"{max(0.0, audio_start):.6f}", "-i", str(p.src), "-map", "0:a:0"]
         else:
             cmd += ["-f", "lavfi", "-i", f"anullsrc=r={SR}:cl=stereo", "-map", "0:a:0"]
-        cmd += ["-af", af, "-vn", "-c:a", "pcm_f32le", "-ar", str(SR), "-ac", "2", "-f", "wav", str(tmp_a)]
+        cmd += ["-af", af, "-vn", *flac, str(tmp_a)]
         ffmpeg(cmd, f"refazer o áudio do trecho {p.rid}")
     got_samples = wav_samples(tmp_a)
     if got_samples >= 0 and got_samples != samples:
@@ -980,6 +990,11 @@ def acquire_lock(clips_dir: Path):
 
 
 def render(args: argparse.Namespace) -> int:
+    with ExitStack() as resources:
+        return _render(args, resources)
+
+
+def _render(args: argparse.Namespace, resources: ExitStack) -> int:
     t_all = time.time()
     require_binary("ffmpeg")
     require_binary("ffprobe")
@@ -1040,6 +1055,8 @@ def render(args: argparse.Namespace) -> int:
     clips_dir.mkdir(parents=True, exist_ok=True)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     lock = acquire_lock(clips_dir)
+    resources.callback(lock.close)
+    scratch = Path(resources.enter_context(TemporaryDirectory(prefix="m8-wave-cut-")))
 
     mode = "prev" if args.preview else "full"
     log(f"Corte: {len(edl['ranges'])} trechos de {len(probes)} fonte(s) -> {W}x{H} {fps} fps"
@@ -1084,19 +1101,19 @@ def render(args: argparse.Namespace) -> int:
     duration = total_frames / fps
 
     t_mix = time.time()
-    mix_wav = clips_dir / f"{mode}_mix.wav"
+    mix_wav = scratch / "mix.wav"
     mix_audio(plans, fps, total_samples, mix_wav)
     measured = loudnorm_measure(mix_wav)
     t_mix = time.time() - t_mix
 
-    concat_list = clips_dir / f"{mode}_concat.txt"
+    concat_list = scratch / "concat.txt"
     lines = ["ffconcat version 1.0"]
     for p in plans:
         lines.append(f"file '{concat_escape(p.video_path)}'")
         lines.append(f"duration {p.frames / fps:.6f}")
     concat_list.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-    norm_wav = clips_dir / f"{mode}_norm.wav"
+    norm_wav = scratch / "norm.wav"
     if measured:
         af = (f"loudnorm=I={LOUDNORM['I']}:TP={LOUDNORM['TP']}:LRA={LOUDNORM['LRA']}"
               f":measured_I={measured['input_i']}:measured_TP={measured['input_tp']}"
@@ -1201,10 +1218,10 @@ def render(args: argparse.Namespace) -> int:
         save_json(state_path, state)
         state_note = " · state.json atualizado (aprovação só depois do verify_cut)"
 
-    # Drop stale cached clips of this quality mode and the temp mix.
+    # Preserve WAVs from earlier runs, including caches still referenced by legacy workflows.
     keep = {q.video_path.name for q in plans} | {q.audio_path.name for q in plans} | {q.meta_path.name for q in plans}
     for f in clips_dir.glob(f"{mode}_*"):
-        if f.name not in keep:
+        if f.name not in keep and f.suffix.lower() != ".wav":
             f.unlink(missing_ok=True)
 
     log("")
@@ -1231,9 +1248,6 @@ def render(args: argparse.Namespace) -> int:
     log(f"Timeline: {timeline_path}")
     log(f"Tempo: total {time.time() - t_all:.1f}s (plano {t_plan:.1f}s, extração {t_ext:.1f}s, "
         f"áudio {t_mix:.1f}s, montagem {t_mux:.1f}s)")
-    mix_wav.unlink(missing_ok=True)
-    concat_list.unlink(missing_ok=True)
-    lock.close()
     return 0
 
 
