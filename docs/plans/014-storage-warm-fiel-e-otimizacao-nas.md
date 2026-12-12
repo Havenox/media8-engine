@@ -2,7 +2,7 @@
 
 Auditoria do runtime Media8 Engine 1.3.0 e investigação de formatos de arquivo para uma hibernação editável. A meta de 30 dias serve ao planejamento de capacidade. A engine observada só muda o tier por pedido explícito.
 
-A candidata foi validada em ambiente descartável. A comutação segue retida pela perda de um stream alternativo NTFS no bind mount 9p. O formato e os resultados ficam no [registro de implementação do Plano 014](../implementations/plano-014-storage-warm-fiel-e-cas.md).
+A candidata foi validada em ambiente descartável. O operador aprovou a cobertura de arquivos regulares e diretórios padrão expostos pelo bind mount 9p, com ADS fora do snapshot e segundos inteiros truncados para o mtime restaurado nesse mount. O formato e os resultados ficam no [registro de implementação do Plano 014](../implementations/plano-014-storage-warm-fiel-e-cas.md).
 
 ## Contrato observado
 

@@ -1,6 +1,6 @@
 # Plano 014 · WARM fiel e CAS
 
-Implementação candidata do [Plano 014](../plans/014-storage-warm-fiel-e-otimizacao-nas.md) para o backend S3. Os ensaios usaram outro RustFS, com volume e rede próprios. A comutação está retida pela perda reproduzida de um stream alternativo no bind mount Windows.
+Implementação do [Plano 014](../plans/014-storage-warm-fiel-e-otimizacao-nas.md) para o backend S3. Os ensaios usaram outro RustFS, com volume e rede próprios. O operador autorizou a comutação com a política de cobertura do 9p descrita abaixo.
 
 ## Formatos e compatibilidade
 
@@ -28,17 +28,12 @@ O catálogo distingue gerações ativas e retidas de v2. A engine continua lendo
 
 O bind mount DrvFS/9p do Docker lê mtimes com fração de segundo, mas truncou a fração ao gravar pelo container. Por decisão do operador, o manifesto mantém o `mtime_ns` original. A restauração detecta essa montagem e aplica e verifica o segundo inteiro truncado, inclusive nos diretórios. O retorno informa `mtime_precision_ns=1000000000`. Em outras montagens, mantém a verificação em nanossegundos. Caminhos, modos, tamanhos, diretórios vazios e SHA-256 continuam sujeitos à comparação integral. A implementação roda dentro do container da engine. [Reprodução do truncamento no WSL](https://github.com/microsoft/WSL/issues/7581)
 
-### Trava de comutação no bind mount Windows
+### Cobertura aprovada no bind mount Windows
 
-Um arquivo descartável foi criado com um stream de dados alternativo `Plano014Test` no NTFS. No container, `listxattr` devolveu uma lista vazia e o stream ficou inacessível por caminho. O roundtrip WARM → HOT respondeu HTTP 200 nas duas transições e preservou os bytes do arquivo principal. A enumeração no Windows depois da restauração confirmou que `Plano014Test` desapareceu. A exceção de precisão aprovada pelo operador cobre apenas o `mtime`. A perda de bytes de uma entrada invisível ao container mantém a comutação bloqueada. O ensaio usou exclusivamente uma cópia descartável.
+O WARM v2 cobre os arquivos regulares e diretórios padrão que o 9p expõe. O operador excluiu os streams alternativos NTFS (ADS) dessa cobertura. O ensaio com o stream sintético `Plano014Test` confirmou que os bytes do arquivo principal voltam e que o ADS fica fora do snapshot. A política preserva o rigor sobre caminhos, diretórios vazios, tamanhos e SHA-256 da árvore visível. A engine usa o bind mount existente e dispensa consulta SMB e credenciais Windows.
 
-A liberação integral depende de uma montagem que exponha os tipos de entrada necessários à verificação. Uma política que limite a cobertura aos arquivos e diretórios visíveis pelo 9p exige decisão explícita do operador, pois o serviço não consegue determinar se há streams fora dessa árvore antes de remover a origem.
+Uma conferência por enumeração de metadados do Windows em `D:\M8StudioData\projects` identificou `:Zone.Identifier:$DATA` nos quatro arquivos com ADS, todos no mesmo projeto. Foram enumerados 8.773 arquivos e 2.410 diretórios. Duas entradas devolveram o erro Windows `1392`. A coleta foi pontual, em leitura, e registrou apenas o nome do stream.
 
-Uma conferência posterior por enumeração de metadados do Windows em `D:\M8StudioData\projects` detectou quatro arquivos com streams alternativos em um projeto real, entre 8.773 arquivos e 2.410 diretórios enumerados. Duas entradas devolveram o erro Windows `1392` durante a enumeração. O comando foi pontual, em leitura, sem abrir o conteúdo dos streams nem instalar processo residente. O risco reproduzido na bancada está presente no acervo atual.
-
-O serviço SMB nativo já atende na porta 445, acessível do container por `host.docker.internal`. O SMB2 oferece a consulta `FileStreamInformation`. O host não tem um compartilhamento dedicado a `M8StudioData` ou `projects`, e a conectividade observada ainda não comprova enumeração autenticada nem consistência com o 9p. A próxima prova depende de aprovar um compartilhamento SMB temporário e somente leitura de uma árvore descartável. A prova deve confirmar que o container enumera o stream, vincula a consulta ao mesmo arquivo da origem e aborta antes de liberar HOT em caso de stream, leitura indisponível ou divergência entre as duas visões. [Especificação SMB2 QUERY_INFO](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-smb2/d623b2f7-a5cd-4639-8cc9-71fa7d9f9ba9)
-
-Um ensaio local com um arquivo sintético no diretório temporário consultou o caminho UNC pelo compartilhamento `Users` já existente. O SMB retornou os mesmos dois streams (`:$DATA` e `Plano014Test`) e leu os bytes esperados do stream alternativo. Isso confirma a exposição de streams pelo servidor SMB deste host. A autenticação foi a da sessão Windows da bancada. A prova da identidade de arquivos e da trava dentro do container continua pendente. O arquivo sintético foi removido, sem mudanças em compartilhamentos ou permissões.
 
 ## Coleta de blobs compartilhados
 
@@ -69,7 +64,7 @@ Engine candidata `1.4.0`, com versão mínima do cliente `1.0.0`. O RustFS desca
 | 6. Legado v1 | Fixture legado restaurado com proveniência e purgado no RustFS descartável. O leitor da candidata reconheceu 24 prefixos e os 1.679 objetos na listagem de produção capturada em leitura, todos com `hf/index.html`. |
 | 7. COLD v2 | Dois arquivos de mesmo nome e bytes diferentes reapareceram nos caminhos originais. Com `keep_renders_in_cold=false`, foram feitas zero leituras de blobs de render. Bundle COLD com Zstd 3. |
 
-A evidência da Prova 1 abrange a árvore visível no 9p. O ensaio separado de streams alternativos determina o bloqueio da comutação.
+A evidência da Prova 1 abrange a árvore visível no 9p, conforme a cobertura aprovada para produção.
 
 ## Auditoria de produção e limpeza
 
@@ -85,6 +80,6 @@ A purga restringiu-se ao material descartável do Plano 014. O inventário do sc
 
 ## Comutação e reversão
 
-A engine de produção segue em `1.3.0` (`a99f180`), na porta `8780`. A candidata está na branch local `codex/plano-014-storage`, a partir dos commits `7b4146e`, `1e40897` e `4e9a62d`. A comutação depende da resolução do bloqueio de fidelidade. O backup datado, a tag `m8-media8-engine:rollback-pre-plano014`, a atualização do `.env` e a recriação do container fazem parte da janela de comutação.
+O Plano 014 reúne os commits `7b4146e`, `1e40897` e `4e9a62d` da branch `codex/plano-014-storage`. A janela de comutação prevê backup datado, tag `m8-media8-engine:rollback-pre-plano014`, atualização do `.env` e recriação exclusiva da engine na porta `8780`.
 
 Quando liberada, a comutação deve confirmar ociosidade, capturar os inventários e o backup de `state` e `.env`, etiquetar a imagem atual e recriar somente `media8-engine` com `--no-deps`. Configure `WARM_CAS_GC_GRACE_DAYS=30` e `WARM_CAS_GC_PHYSICAL_DELETE_ENABLED=false`. Valide o health, o teste do cliente, o SQLite e a igualdade dos inventários. Durante a validação, mantenha o S3 em leitura. Se a engine falhar nesse ponto, pare somente a engine, restaure o `.env`, a revisão e a imagem guardadas e recrie com `--no-build --no-deps`. Após gravar gerações no formato novo, qualquer reversão precisa preservar catálogo, chave e leitura v2.
