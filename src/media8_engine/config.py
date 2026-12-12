@@ -78,6 +78,10 @@ class Settings(BaseSettings):
     s3_secret_key: str = ""
     s3_bucket_warm: str = "m8studio-warm"
     s3_bucket_cold: str = "m8studio-cold"
+    warm_cas_key_id: str = "local-v1"
+    warm_cas_hmac_key: str = ""
+    warm_cas_gc_grace_days: int = Field(default=30, ge=0)
+    warm_cas_gc_physical_delete_enabled: bool = False
 
     log_level: str = "INFO"
 

@@ -17,6 +17,8 @@ from pathlib import Path
 from typing import Any, Literal
 
 from media8_engine.config import Settings
+from .storage_guard import fence
+from .storage_v2 import StorageV2, assert_no_inbox_dependents, prefix as v2_prefix
 
 TierState = Literal["HOT", "WARM", "COLD"]
 
@@ -258,10 +260,15 @@ def list_all_projects(settings: Settings, *, s3_client: Any | None = None) -> li
 
     if _is_s3_backend(settings):
         client = s3_client or _create_s3_client(settings)
+        service = StorageV2(settings, client)
+        for record in service.catalog.active():
+            if record["slug"] not in seen:
+                out.append(_v2_status(service, record))
+                seen.add(record["slug"])
         for tier in ("WARM", "COLD"):
             bucket = _s3_bucket_for_tier(settings, tier)  # type: ignore[arg-type]
             for pid in _s3_list_project_prefixes(client, bucket):
-                if pid in seen:
+                if pid in seen or pid == "v2":
                     continue
                 objs = _s3_list_objects(client, bucket, f"{pid}/")
                 if objs:
@@ -285,6 +292,10 @@ def project_storage_status(
     located: tuple[TierState, Path | None, Literal["local", "s3"]] | None = None,
     s3_client: Any | None = None,
 ) -> dict[str, Any]:
+    if located is None and _is_s3_backend(settings) and not _project_paths(settings, project_id)["hot"].exists():
+        service = StorageV2(settings, s3_client or _create_s3_client(settings))
+        if records := service.catalog.active(project_id):
+            return _v2_status(service, records[0])
     loc = located or _locate_project(settings, project_id, s3_client=s3_client)
     if loc is None:
         raise FileNotFoundError(f"Projeto não encontrado em HOT/WARM/COLD: {project_id}")
@@ -324,6 +335,19 @@ def project_storage_status(
             else None
         ),
     }
+
+
+def _v2_status(service, record):
+    manifest = service.manifest(record)
+    bucket = service.bucket(record["tier"])
+    root = v2_prefix(record["slug"], record["snapshot_id"], record["tier"])
+    logical = [{"Key": record["slug"] + "/" + e["path"], "Size": e["size"]}
+               for e in manifest["entries"] if e["type"] == "file"]
+    result = _s3_status_from_objects(service.settings, record["slug"], record["tier"], bucket, logical)
+    return {**result, "path": f"s3://{bucket}/{root.rstrip('/')}", "storage_format": "v2",
+            "generation_id": record["snapshot_id"], "object_count": 3 + len({
+                e["sha256"] for e in manifest["entries"] if e.get("storage") == "blob"
+            })}
 
 
 def _copy_tree_if_exists(src: Path, dst: Path) -> None:
@@ -479,6 +503,7 @@ def _s3_download_prefix_verified(
     dest_dir: Path,
     *,
     only_subpaths: tuple[str, ...] | None = None,
+    exact_subpaths: bool = False,
 ) -> dict[str, Any]:
     transfer_cfg = _s3_transfer_config()
     prefix = f"{project_id}/"
@@ -498,8 +523,8 @@ def _s3_download_prefix_verified(
         if rel_path.is_absolute() or ".." in rel_path.parts:
             raise ValueError(f"Chave S3 insegura recusada: {key!r}")
         if only_subpaths is not None:
-            top = rel.split("/", 1)[0]
-            if top not in only_subpaths and not rel.startswith("hf/renders/"):
+            included = any(rel.startswith(path + "/") for path in only_subpaths)
+            if not included and (exact_subpaths or not rel.startswith("hf/renders/")):
                 continue
 
         out_file = (dest_dir / rel_path).resolve()
@@ -583,7 +608,7 @@ def _transition_local_only(
     }
 
 
-def transition_tier(
+def _transition_legacy(
     settings: Settings,
     project_id: str,
     target_tier: TierState,
@@ -702,6 +727,55 @@ def transition_tier(
     }
 
 
+def transition_tier(
+    settings: Settings,
+    project_id: str,
+    target_tier: TierState,
+    *,
+    keep_renders_in_cold: bool = True,
+    s3_client: Any | None = None,
+) -> dict[str, Any]:
+    if target_tier not in ("HOT", "WARM", "COLD"):
+        raise ValueError("Tier inválido")
+    if not _is_s3_backend(settings):
+        return _transition_legacy(settings, project_id, target_tier, keep_renders_in_cold=keep_renders_in_cold)
+    paths = _project_paths(settings, project_id)
+    if project_id.casefold() == "v2":
+        raise ValueError("Slug reservado para o namespace de storage v2")
+    client = s3_client or _create_s3_client(settings)
+    storage = StorageV2(settings, client)
+    with fence(settings.state_dir, "project:" + project_id.casefold()), fence(settings.state_dir, "cas"):
+        storage.recover_workspaces()
+        storage.reconcile(project_id)
+        before = project_storage_status(settings, project_id, s3_client=client)
+        origin = before["tier"]
+        if origin == target_tier:
+            return {"changed": False, "reason": f"Projeto já está em {origin}", **before}
+        records = storage.catalog.active(project_id)
+        if origin == "HOT":
+            integrity = storage.archive_hot(project_id, target_tier, keep_renders_in_cold)
+        elif before.get("storage_format") == "v2":
+            if target_tier == "HOT":
+                integrity = storage.restore(records[0])
+            else:
+                integrity = storage.archive_remote(project_id, target_tier, keep_renders_in_cold, record=records[0])
+        elif target_tier == "HOT":
+            with fence(settings.state_dir, "dependencies"):
+                result = _transition_legacy(settings, project_id, target_tier, s3_client=client)
+            return {**result, "provenance": "legacy", "original_inputs_attested": False}
+        else:
+            legacy = _locate_project(settings, project_id, s3_client=client)
+            if legacy is None or legacy[2] != "s3":
+                raise ValueError("Restaure a cópia local legada para HOT antes de arquivar em v2")
+            integrity = storage.archive_remote(project_id, target_tier, keep_renders_in_cold, legacy_tier=origin)
+        after = project_storage_status(settings, project_id, s3_client=client)
+        return {
+            "changed": True, "from_tier": origin, "to_tier": target_tier,
+            "before_mb": before["total_mb"], "saved_mb": round(max(0, before["total_mb"] - after["total_mb"]), 2),
+            "integrity": integrity, "provenance": "v2", **after,
+        }
+
+
 def verify_hydrate_inputs(
     settings: Settings,
     project_id: str,
@@ -710,6 +784,14 @@ def verify_hydrate_inputs(
 ) -> dict[str, Any]:
     use_s3 = _is_s3_backend(settings)
     client = (s3_client or _create_s3_client(settings)) if use_s3 else None
+    if use_s3 and not _project_paths(settings, project_id)["hot"].exists():
+        storage = StorageV2(settings, client)
+        if records := storage.catalog.active(project_id):
+            manifest = storage.manifest(records[0])
+            count = sum(e["type"] == "file" and e["path"].startswith("inbox/") for e in manifest["entries"])
+            return {"project_id": project_id, "tier": records[0]["tier"], "manifest_found": True,
+                    "expected_count": count, "matched_count": count, "missing": [], "mismatched": [],
+                    "ready_to_hydrate": records[0]["tier"] == "WARM", "provenance": "v2"}
     loc = _locate_project(settings, project_id, s3_client=client)
     if loc is None:
         raise FileNotFoundError(f"Projeto não encontrado: {project_id}")
@@ -764,7 +846,7 @@ def verify_hydrate_inputs(
     }
 
 
-def purge_total(
+def _purge_legacy(
     settings: Settings,
     project_id: str,
     *,
@@ -814,3 +896,39 @@ def purge_total(
     with (settings.state_dir / "purge_audit.jsonl").open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(audit, ensure_ascii=False) + "\n")
     return audit
+
+
+def purge_total(settings: Settings, project_id: str, *, confirm: bool, confirm_slug: str, s3_client=None):
+    if not confirm or confirm_slug != project_id:
+        raise PermissionError("PURGE_TOTAL exige confirm=True e confirm_slug exatamente igual ao project_id")
+    _project_paths(settings, project_id)
+    if not _is_s3_backend(settings):
+        return _purge_legacy(settings, project_id, confirm=confirm, confirm_slug=confirm_slug)
+    if project_id.casefold() == "v2":
+        raise ValueError("Slug reservado para o namespace de storage v2")
+    client = s3_client or _create_s3_client(settings)
+    storage = StorageV2(settings, client)
+    with fence(settings.state_dir, "project:" + project_id.casefold()), fence(settings.state_dir, "cas"), fence(settings.state_dir, "dependencies"):
+        storage.recover_workspaces()
+        assert_no_inbox_dependents(settings, project_id)
+        if not storage.catalog.rows(project_id):
+            return _purge_legacy(settings, project_id, confirm=confirm, confirm_slug=confirm_slug, s3_client=client)
+        legacy = _locate_project(settings, project_id, s3_client=client)
+        status = project_storage_status(settings, project_id, s3_client=client) if (
+            legacy or storage.catalog.active(project_id)
+        ) else None
+        audit = {"timestamp": datetime.now(timezone.utc).isoformat(), "action": "PURGE_TOTAL",
+                 "project_id": project_id, "tier": status["tier"] if status else None,
+                 "backend": "s3", "path": status["path"] if status else "v2",
+                 "freed_mb": None, "cas_physical_deleted": 0}
+        with (settings.state_dir / "purge_audit.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({**audit, "phase": "intent"}, ensure_ascii=False) + "\n")
+            fh.flush()
+        storage.purge(project_id)
+        if legacy and legacy[2] == "local":
+            shutil.rmtree(legacy[1])
+        for bucket in (settings.s3_bucket_warm, settings.s3_bucket_cold):
+            _s3_delete_prefix_verified(client, bucket, project_id)
+        with (settings.state_dir / "purge_audit.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({**audit, "phase": "completed"}, ensure_ascii=False) + "\n")
+        return audit

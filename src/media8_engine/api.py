@@ -14,6 +14,7 @@ from typing import Annotated, Awaitable, Callable, Literal
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
+from fastapi.routing import APIRoute
 
 from media8_engine import (
     __version__,
@@ -42,6 +43,9 @@ from media8_engine.job_queue import EngineJobQueue
 from media8_engine.mcp_gateway import create_mcp_server
 from media8_engine.resident_gpu import ResidentGpuLane
 from media8_engine.scheduler import ResourceScheduler
+from media8_engine.storage_format import StorageIntegrityError
+from media8_engine.storage_guard import StorageConflict, guarded_work, mutation
+from media8_engine.storage_v2 import StorageV2
 from media8_engine.schemas import (
     BrandKitCreateRequest,
     BrandKitEvolveRequest,
@@ -154,6 +158,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
 
+    class ProjectMutationRoute(APIRoute):
+        def get_route_handler(self):
+            handler = super().get_route_handler()
+            if not self.path.startswith("/v1/projects/{project_id}/") or "/storage/" in self.path or not (
+                self.methods & {"POST", "PUT", "PATCH", "DELETE"}
+            ):
+                return handler
+
+            async def guarded(request):
+                with mutation(cfg, _validate_id(request.path_params["project_id"])):
+                    return await handler(request)
+            return guarded
+
+    app.router.route_class = ProjectMutationRoute
+
+    @app.exception_handler(StorageConflict)
+    @app.exception_handler(StorageIntegrityError)
+    async def storage_refused(_request, exc):
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
+
     @app.exception_handler(clients.DownloaderProxyError)
     async def _downloader_proxy_err(_req: Request, exc: clients.DownloaderProxyError):
         return JSONResponse(
@@ -260,6 +284,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         operation: str,
         coro_fn: Callable[[], Awaitable[object]],
     ):
+        coro_fn = guarded_work(cfg, project_id, coro_fn)
         if async_job:
             ticket = job_queue.submit_async(
                 coro_fn, project_id=project_id, operation=operation, batch_id=batch_id,
@@ -369,6 +394,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return storage_manager.transition_tier(cfg, project_id, req.target_tier, keep_renders_in_cold=req.keep_renders_in_cold)
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(status_code=409, detail=f"Erro de leitura ou publicação de storage: {exc}") from exc
+
+    @app.post("/v1/storage/gc", dependencies=[Depends(require_api_key), Depends(require_admin)])
+    def storage_gc(dry_run: bool = Query(default=True)):
+        if cfg.storage_backend.strip().lower() != "s3":
+            raise HTTPException(409, "GC de blobs só está disponível para storage S3")
+        return StorageV2(cfg, storage_manager._create_s3_client(cfg)).gc(dry_run=dry_run)
 
     @app.get("/v1/projects/{project_id}/storage/hydrate-check", dependencies=[Depends(require_api_key)])
     def storage_hydrate_check(project_id: str):
@@ -948,7 +981,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "visual_qa_alerts": visual_alerts, **(expected or {})}
 
         if async_job and expected:
-            ticket = job_queue.submit_async(_work, project_id=project_id, operation="render",
+            ticket = job_queue.submit_async(guarded_work(cfg, project_id, _work), project_id=project_id, operation="render",
                                             batch_id=batch_id, requires_resource=True, initial_progress=expected)
             return JSONResponse(status_code=202, content={**ticket, **expected})
         return await _run_or_enqueue(async_job, batch_id, project_id, "render", _work)

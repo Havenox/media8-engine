@@ -154,13 +154,13 @@ def test_local_ssd_roundtrip(tmp_path: Path) -> None:
     assert not (cfg.projects_dir / "proj_local").exists()
 
 
-def test_s3_roundtrip_moves_and_cleans_source_only_after_verification(tmp_path: Path) -> None:
+def test_legacy_s3_reader_and_purge_preserve_the_v1_contract(tmp_path: Path) -> None:
     cfg = _make_settings(tmp_path, backend="s3")
     _seed_project(cfg, "proj_s3")
     s3 = FakeS3Client()
 
     # 1. HOT -> WARM
-    res_warm = storage_manager.transition_tier(cfg, "proj_s3", "WARM", s3_client=s3)
+    res_warm = storage_manager._transition_legacy(cfg, "proj_s3", "WARM", s3_client=s3)
     assert res_warm["changed"] is True
     assert res_warm["from_tier"] == "HOT"
     assert res_warm["to_tier"] == "WARM"
@@ -175,7 +175,7 @@ def test_s3_roundtrip_moves_and_cleans_source_only_after_verification(tmp_path: 
     assert len(listed) == 1 and listed[0]["tier"] == "WARM"
 
     # 2. WARM -> COLD (apaga m8studio-warm após validar m8studio-cold)
-    res_cold = storage_manager.transition_tier(cfg, "proj_s3", "COLD", keep_renders_in_cold=True, s3_client=s3)
+    res_cold = storage_manager._transition_legacy(cfg, "proj_s3", "COLD", keep_renders_in_cold=True, s3_client=s3)
     assert res_cold["tier"] == "COLD"
     assert res_cold["path"] == "s3://m8studio-cold/proj_s3"
     assert not any(k.startswith("proj_s3/") for k in s3.buckets["m8studio-warm"])
@@ -185,7 +185,7 @@ def test_s3_roundtrip_moves_and_cleans_source_only_after_verification(tmp_path: 
 
     # Hydrate check em COLD lê inbox_manifest.json do S3 mesmo após reabertura prévia com inbox vazia
     storage_manager.transition_tier(cfg, "proj_s3", "HOT", s3_client=s3)
-    storage_manager.transition_tier(cfg, "proj_s3", "COLD", keep_renders_in_cold=True, s3_client=s3)
+    storage_manager._transition_legacy(cfg, "proj_s3", "COLD", keep_renders_in_cold=True, s3_client=s3)
     hyd_missing = storage_manager.verify_hydrate_inputs(cfg, "proj_s3", s3_client=s3)
     assert hyd_missing["manifest_found"] is True
     assert hyd_missing["ready_to_hydrate"] is False
@@ -194,12 +194,13 @@ def test_s3_roundtrip_moves_and_cleans_source_only_after_verification(tmp_path: 
     # 3. COLD -> HOT (restaura para SSD e apaga m8studio-cold)
     res_hot = storage_manager.transition_tier(cfg, "proj_s3", "HOT", s3_client=s3)
     assert res_hot["tier"] == "HOT"
+    assert res_hot["provenance"] == "legacy"
     assert (cfg.projects_dir / "proj_s3" / "recipe" / "project.spec.json").is_file()
     assert (cfg.projects_dir / "proj_s3" / "renders" / "final.mp4").is_file()
     assert not any(k.startswith("proj_s3/") for k in s3.buckets["m8studio-cold"])
 
     # 4. HOT -> WARM -> PURGE_TOTAL direto no bucket S3
-    storage_manager.transition_tier(cfg, "proj_s3", "WARM", s3_client=s3)
+    storage_manager._transition_legacy(cfg, "proj_s3", "WARM", s3_client=s3)
     purged = storage_manager.purge_total(cfg, "proj_s3", confirm=True, confirm_slug="proj_s3", s3_client=s3)
     assert purged["backend"] == "s3"
     assert not s3.buckets["m8studio-warm"]
@@ -214,11 +215,11 @@ def test_s3_integrity_failure_preserves_source(tmp_path: Path) -> None:
     # Falha na validação de destino ao arquivar -> NÃO apaga o SSD local
     s3.corrupt_next_head_sha = True
     with pytest.raises(RuntimeError, match="sha256"):
-        storage_manager.transition_tier(cfg, "proj_guard", "WARM", s3_client=s3)
+        storage_manager._transition_legacy(cfg, "proj_guard", "WARM", s3_client=s3)
     assert proj.is_dir() and (proj / "inbox" / "raw.mov").is_file()
 
     # Arquiva limpo e corrompe download na volta -> NÃO apaga o bucket WARM nem cria HOT parcial
-    storage_manager.transition_tier(cfg, "proj_guard", "WARM", s3_client=s3)
+    storage_manager._transition_legacy(cfg, "proj_guard", "WARM", s3_client=s3)
     assert not proj.exists()
     s3.corrupt_next_download = True
     with pytest.raises(RuntimeError, match="SHA-256"):

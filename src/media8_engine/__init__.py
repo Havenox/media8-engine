@@ -1,5 +1,5 @@
 """media8-engine: Orquestrador proprietário, Gateway MCP e GPU Lock (Havenox-PC)."""
 
-ENGINE_VERSION = "1.3.0"
+ENGINE_VERSION = "1.4.0"
 MIN_CLIENT_VERSION = "1.0.0"
 __version__ = ENGINE_VERSION

@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import shutil
+from functools import wraps
+from inspect import iscoroutinefunction, signature
 from pathlib import Path
 from time import perf_counter
 from typing import Any
@@ -19,6 +21,7 @@ from . import edit_presets, rea_series, render_approval
 from media8_engine.gpu_lock import GpuLockManager, inspect_gpu, inspect_runtime_caps
 from media8_engine.job_queue import EngineJobQueue
 from media8_engine.schemas import IngestUrlRequest
+from media8_engine.storage_guard import guarded_work, mutation
 
 
 def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: EngineJobQueue | None = None,
@@ -26,7 +29,25 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
     qa_runner = run_qa
     mcp = MCPServer("media8-engine")
 
-    @mcp.tool()
+    def project_tool(fn):
+        params = signature(fn)
+
+        def slug(args, kwargs):
+            return params.bind(*args, **kwargs).arguments.get("project_id")
+
+        if iscoroutinefunction(fn):
+            @wraps(fn)
+            async def guarded(*args, **kwargs):
+                with mutation(settings, slug(args, kwargs)):
+                    return await fn(*args, **kwargs)
+        else:
+            @wraps(fn)
+            def guarded(*args, **kwargs):
+                with mutation(settings, slug(args, kwargs)):
+                    return fn(*args, **kwargs)
+        return mcp.tool()(guarded)
+
+    @project_tool
     async def m8_visual_qa_artifacts(project_id:str,capture:bool=False) -> str:
         """Consulta as evidências, ou gera a folha usando a fila do renderer."""
         from . import visual_qa
@@ -36,7 +57,7 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
             report["performance"] = artifact.get("performance", {})
         return json.dumps(report, ensure_ascii=False)
 
-    @mcp.tool()
+    @project_tool
     def m8_visual_qa_verdict(project_id:str, verdict:dict[str,Any]) -> str:
         """Registra um parecer visual vinculado à revisão e ao hash."""
         from . import visual_qa
@@ -131,7 +152,7 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         """Mede ruído de fundo (SNR dB), saturação e eco nas fontes em inbox/ ou caminho relativo do projeto."""
         return json.dumps(wave_cutter.run_noise_check(settings, project_id, target_rel), ensure_ascii=False, indent=2)
 
-    @mcp.tool()
+    @project_tool
     async def m8_transcribe_project(
         project_id: str,
         source_rel: str = "derived/cut.mp4",
@@ -167,7 +188,7 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
             indent=2,
         )
 
-    @mcp.tool()
+    @project_tool
     async def m8_wave_cut_and_grade(
         project_id: str,
         edl_manual: dict[str, Any],
@@ -179,7 +200,7 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
             res = wave_cutter.run_wave_cut(settings, project_id, edl_manual, grade=grade, limiar=limiar)
         return json.dumps(res, ensure_ascii=False, indent=2)
 
-    @mcp.tool()
+    @project_tool
     async def m8_rea_analyze_reference(
         server_path: str = "",
         project_id: str = "",
@@ -198,12 +219,12 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         bind(settings, project_id, res)
         return json.dumps(res, ensure_ascii=False, indent=2)
 
-    @mcp.tool()
+    @project_tool
     def m8_assets_contact_sheet(project_id: str) -> str:
         """Indexa inbox/ por sha256 e gera contact_sheet.jpg compacta para decisão semântica do agente."""
         return json.dumps(asset_curator.build_contact_sheet(settings, project_id), ensure_ascii=False, indent=2)
 
-    @mcp.tool()
+    @project_tool
     def m8_assets_slice_broll(
         project_id: str,
         source_rel: str,
@@ -224,7 +245,7 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         )
         return json.dumps(res, ensure_ascii=False, indent=2)
 
-    @mcp.tool()
+    @project_tool
     async def m8_cutout_25d(
         project_id: str,
         start: float,
@@ -274,7 +295,7 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         finally:
             clip_tmp.unlink(missing_ok=True)
 
-    @mcp.tool()
+    @project_tool
     def m8_scene_compile_hyperframes(
         project_id: str,
         spec: dict[str, Any],
@@ -284,7 +305,7 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         res = scene_builder.compile_project_scenes(settings, project_id, spec, force_unlocked_only=force_unlocked_only)
         return json.dumps(res, ensure_ascii=False, indent=2)
 
-    @mcp.tool()
+    @project_tool
     def m8_project_approve(
         project_id: str, composition_hash: str, approval_note: str,
         approved_by: str = "editor", acknowledge_qa_warnings: bool = False,
@@ -299,7 +320,7 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         except HTTPException as exc:
             return json.dumps({"status_code": exc.status_code, "detail": exc.detail}, ensure_ascii=False)
 
-    @mcp.tool()
+    @project_tool
     async def m8_render_and_qa(
         project_id: str,
         quality: Literal["draft", "standard", "delivery", "high"] = "delivery",
@@ -358,7 +379,7 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         if async_job and job_queue is not None:
             return json.dumps(
                 {**job_queue.submit_async(
-                    _work, project_id=project_id, operation="render", batch_id=batch_id,
+                    guarded_work(settings, project_id, _work), project_id=project_id, operation="render", batch_id=batch_id,
                     requires_resource=True, initial_progress=expected,
                 ), **(expected or {})},
                 ensure_ascii=False,
@@ -414,7 +435,7 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         """Lista os 21 tipos de SFX suportados por plano_sfx e trilhas musicais disponíveis."""
         return json.dumps(camera_captions.list_sfx_library(settings), ensure_ascii=False, indent=2)
 
-    @mcp.tool()
+    @project_tool
     async def m8_ingest_url(
         url: str,
         intent: str = "inspect",
@@ -525,7 +546,7 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         )
         return json.dumps(res, ensure_ascii=False, indent=2)
 
-    @mcp.tool()
+    @project_tool
     def m8_project_feedback_log(
         project_id: str,
         note: str | None = None,
