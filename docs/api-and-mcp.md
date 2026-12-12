@@ -99,6 +99,8 @@ Inicialize ou restaure o projeto para HOT. Envie `role` (`inbox`, `asset`, `refe
 
 Use sempre o `stored_path` do recibo na receita, inclusive para stock e imagens geradas. O recibo traz SHA-256 e tamanho original e final, `bytes_saved`, `action` (`pass_through`, `remux`, `transcode` ou `bypass`) e, quando aplicável, `planned_action`, `master_preserved`, `color_profile`, `has_alpha`, `encoder_used` e `gpu_fallback_reason`. O render REST/MCP aceita `retain_intermediate=true` para preservar o bruto quando houver mixagem. [Plano 015B](implementations/plano-015b-portaria-de-midia.md)
 
+Campos de cena como `bg_src`, `broll_src` e `cutout_src` são relativos a `hf/`. Nesses campos, converta o caminho publicado para essa base. Um `stored_path` de `hf/assets/capa.webp` vira `assets/capa.webp`. Preserve o nome e a extensão devolvidos pela engine.
+
 ### Download e normalização
 
 `POST /v1/ingest-url`, seu alias `POST /v1/ingest/url` e `m8_ingest_url` usam a Portaria nos intents `save_inbox`, `save_reference` e `save_asset`. O JSON inclui os campos do recibo e os metadados do downloader em `media`. Use `normalize` para estes intents e `ref_resolution` para `save_reference`. A engine solicita a resolução de origem ao downloader, com encode desabilitado. `normalize=off` recusa uma variante que o satélite reporta como alterada. Para garantir identidade com uma mídia já em disco, use upload direto.
