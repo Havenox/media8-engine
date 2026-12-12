@@ -34,6 +34,10 @@ Um arquivo descartável foi criado com um stream de dados alternativo `Plano014T
 
 A liberação integral depende de uma montagem que exponha os tipos de entrada necessários à verificação. Uma política que limite a cobertura aos arquivos e diretórios visíveis pelo 9p exige decisão explícita do operador, pois o serviço não consegue determinar se há streams fora dessa árvore antes de remover a origem.
 
+Uma conferência posterior por enumeração de metadados do Windows em `D:\M8StudioData\projects` detectou quatro arquivos com streams alternativos em um projeto real, entre 8.773 arquivos e 2.410 diretórios enumerados. Duas entradas devolveram o erro Windows `1392` durante a enumeração. O comando foi pontual, em leitura, sem abrir o conteúdo dos streams nem instalar processo residente. O risco reproduzido na bancada está presente no acervo atual.
+
+O serviço SMB nativo já atende na porta 445, acessível do container por `host.docker.internal`. O SMB2 oferece a consulta `FileStreamInformation`. O host não tem um compartilhamento dedicado a `M8StudioData` ou `projects`, e a conectividade observada ainda não comprova enumeração autenticada nem consistência com o 9p. A próxima prova depende de aprovar um compartilhamento SMB temporário e somente leitura de uma árvore descartável. A prova deve confirmar que o container enumera o stream, vincula a consulta ao mesmo arquivo da origem e aborta antes de liberar HOT em caso de stream, leitura indisponível ou divergência entre as duas visões. [Especificação SMB2 QUERY_INFO](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-smb2/d623b2f7-a5cd-4639-8cc9-71fa7d9f9ba9)
+
 ## Coleta de blobs compartilhados
 
 `POST /v1/storage/gc?dry_run=true` exige `X-Admin-Key` e a credencial normal da engine quando configurada. O resultado informa blobs vivos, candidatos e exclusões. `dry_run=true` é somente leitura. O modo de marcação persiste a quarentena com `dry_run=false`. A carência padrão é de 30 dias. Novas referências removem a quarentena numa transação.
