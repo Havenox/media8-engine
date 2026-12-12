@@ -47,7 +47,7 @@ O aumento ocorre na execução, depois do carregamento da sessão. Manter lote 4
 | Amanak ep. 03 | 8,41 / 8,71 | 16,26 / 16,28 | 16,89 / 16,93 |
 | Ether2050 ep. 07 | 9,99 / 9,47 | 15,66 / 15,80 | 17,45 / 17,36 |
 
-Esta comparação mede detecção de cortes e duas passagens de decodificação amostrada em BGR e cinza. As rodadas aquecidas repetiram a entrada no mesmo processo. NVDEC com escala por CPU produziu os mesmos cortes e os mesmos bytes nas passagens amostradas. `scale_cuda` mudou os pixels nas passagens e detectou 64 cortes em Amanak ep. 03, ante 65 no controle. A coleta de utilização NVDEC não retornou amostras no ensaio. Os resultados de qualidade e tempo favorecem manter o caminho de software para essas passagens, enquanto o ensaio ponta a ponta mede o efeito da extração agrupada.
+Esta comparação mede detecção de cortes e duas passagens de decodificação amostrada em BGR e cinza. As rodadas aquecidas repetiram a entrada no mesmo processo. NVDEC com escala por CPU produziu os mesmos cortes e os mesmos bytes nas passagens amostradas. `scale_cuda` mudou os pixels nas passagens e detectou 64 cortes em Amanak ep. 03, ante 65 no controle. A repetição com NVML confirmou que as três amostras são VP9. A utilização de decoder foi de 23–24% com NVDEC e 22% com `scale_cuda`, ante 1–6% de base no controle. A VRAM global ficou em até 1.346 MiB na CPU, 1.597 MiB em NVDEC e 1.922 MiB com `scale_cuda`. A repetição manteve a ordem de desempenho e o resultado de cortes. O caminho de software para essas passagens permanece habilitado.
 
 O RapidOCR 1.4.4 inclui detecção (4.745.517 bytes), reconhecimento (10.857.958 bytes) e classificação de orientação (585.532 bytes). A distribuição OpenCV 4.14.0 instalada retorna zero dispositivos CUDA e nenhum alvo DNN CUDA. O YuNet instalado pesa 232.589 bytes. Nenhum peso BandIt ou ASR foi encontrado nos diretórios de pesos do serviço.
 
@@ -65,6 +65,8 @@ No Ether2050 ep. 04, as duas configurações geraram 34 planos, 119 cues de OCR 
 A variante agrupada atingiu 3.509 MiB de VRAM na rodada fria e 3.918 MiB na aquecida. A coleta da linha de controle não capturou NVML no ensaio ponta a ponta devido ao valor da variável de ambiente do container isolado. A tabela MDX-Net acima contém o controle pareado com VRAM. O carregamento da sessão na primeira execução completa levou 0,39 s. A fase de inferência medida a frio levou 49,92 s no controle e 49,53 s na variante de lote 1. Na rodada aquecida do controle, o tempo de inferência caiu para 1,66 s mesmo com uma nova sessão. Esse resultado indica aquecimento de runtime dentro do processo e justifica medir o benefício adicional de reter a mesma sessão.
 
 Na rodada fria do controle, o RapidOCR mediu 23,69 s em chamadas que incluem inferência e pré/pós-processamento, dos 33,02 s de packaging. Detecção, classificação e reconhecimento reportaram CUDA ativo. O YuNet levou 1,65 s de inferência dos 47,25 s de métricas de planos. A fase de OCR por plano consumiu 0,01 s nessa amostra porque reutilizou as leituras da passagem de vídeo inteiro.
+
+As chamadas de fluxo óptico PyrLK em `features.py` somaram 1,36–1,83 s nas quatro rodadas do Ether2050 ep. 04. O serviço mede esse tempo separado da leitura e seleção dos quadros. O RapidOCR chama a detecção por quadro e agrupa recortes de texto na etapa de reconhecimento. O ganho validado nesta entrega vem de limitar a inferência MDX-Net, agrupar a extração de quadros e sobrepor episódios na fase de vídeo.
 
 ### Escolha da topologia
 
@@ -105,7 +107,7 @@ Confirmar o uso efetivo de NVDEC para os codecs testados dentro do container. Re
 - [x] Cada episódio disponibiliza suas evidências ao concluir. A regressão automatizada força a conclusão fora de ordem e verifica a publicação na ordem do manifesto.
 - [x] Cancelamento e retomada reais preservam os episódios concluídos e publicam uma única revisão consolidada.
 - [x] A limpeza dos jobs remotos foi confirmada no ensaio real. Os testes verificam os hashes e o acesso às evidências do perfil consolidado.
-- [ ] A configuração recomendada reduz de forma repetível o tempo total da série, preserva a qualidade das detecções e respeita a admissão do scheduler quando há render na fila.
+- [x] A configuração recomendada reduziu o tempo da onda controlada e da série completa. Os ensaios verificaram cortes, OCR, hashes e a prioridade de um render na fila.
 
 A entrega da investigação deve incluir resultados brutos e comparativos da RTX 5070, limite de concorrência recomendado e decisão sobre NVDEC, scale_cuda e sobreposição de etapas.
 

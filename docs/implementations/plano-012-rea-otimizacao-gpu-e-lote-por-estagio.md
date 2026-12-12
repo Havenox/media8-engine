@@ -1,6 +1,6 @@
 # Plano 012 · REA por estágio e otimização na RTX 5070
 
-**Situação** · Validação isolada concluída. A liberação depende das travas de ociosidade e da verificação pós-deploy.
+**Situação** · Implantado em 11/12/2026, com validação isolada e verificação pós-deploy na RTX 5070.
 
 ## Arquitetura
 
@@ -26,6 +26,8 @@ A onda de dois workers chegou a 5.436 MiB de RAM no cgroup e 2.451 MiB de VRAM g
 
 No ensaio completo do Ether2050 04, o caminho agrupado preservou 34 planos, 119 cues e os hashes dos 68 JPEGs de início e fim de plano. Nos ensaios de decodificação, manter NVDEC com escala por CPU preservou cortes e quadros amostrados, mas aumentou o tempo em todos os casos. A escala CUDA perdeu um corte em Amanak 03. Os três estágios do RapidOCR reportaram CUDA. YuNet continuou em CPU na distribuição de OpenCV instalada.
 
+O ensaio específico de artefatos comparou 362 JPEGs nos três episódios. Todos coincidiram byte a byte. A geração isolada caiu de 2,45 para 1,54 s no Ether2050 04, de 4,72 para 2,28 s em Amanak 03 e de 6,44 para 2,81 s no Ether2050 07. O FFmpeg passou de 362 invocações de extração para três passagens agrupadas, além da leitura de timestamps.
+
 O [Plano 012](../plans/012-rea-paralelo-por-episodio-e-ffmpeg-gpu.md) registra os controles, as tolerâncias e os números por fase.
 
 ## Validação via API
@@ -38,12 +40,53 @@ No ensaio de Ether2050 com os episódios 04, 05 e 07, o pedido de render entrou 
 
 O terceiro vídeo voltou a rodar após o render. Seu cancelamento, solicitado aos 300,38 s, chegou ao estado terminal em 2,57 s. Como a cobertura estava em 2/3, a engine preservou as duas evidências e aguardou a retomada para publicar. Na retomada, só houve um novo job remoto de vídeo. O worker reaproveitou o áudio que havia sido preparado. Após 216,19 s, a engine publicou um único perfil 3/3 e o satélite reportou zero jobs remotos. A composição, o MP4 de 6.927 bytes e os containers de teste foram removidos. O renderer e o Studio continuaram atendendo nas portas originais.
 
+### Amanak completo
+
+O ensaio usou as imagens da versão implantada em instâncias descartáveis e os mesmos nove arquivos do controle histórico, confirmados por SHA-256. Cada fonte foi montada em leitura. Os pares de vídeo se sobrepuseram e o episódio 04 teve sua evidência persistida antes do 03. O perfil final ficou em uma revisão 9/9 na ordem do manifesto. Cada breakdown devolvido pela API passou na verificação de SHA-256. O satélite terminou com zero jobs remotos.
+
+| Medição nos mesmos nove arquivos | Controle histórico | Plano 012 |
+|---|---:|---:|
+| Tempo | 1.435,38 s de análise interna serial | 997,80 s ponta a ponta |
+| Média por episódio | 159,49 s | 110,87 s |
+| Vazão normalizada | 22,6 episódios/h | 32,5 episódios/h |
+| Projeção a partir dos nove episódios | 133–159 min para 50–60 | 92–111 min para 50–60 |
+
+A diferença entre o tempo de parede novo e a soma interna anterior foi de 30,5%. Os tempos incluem escopos diferentes. O controle histórico também acumulou espera por recurso, excluída da tabela. A projeção usa a vazão observada em uma série de nove episódios e pressupõe mídias e contenção semelhantes.
+
+| Episódio | Fase de vídeo (s) | Pico RAM do cgroup (MiB) | Pico VRAM global (MiB) | Artefatos |
+|---|---:|---:|---:|---:|
+| 01 | 142,28 | 4.833 | 3.344 | 138 |
+| 02 | 149,83 | 4.897 | 3.311 | 146 |
+| 03 | 200,97 | 6.433 | 3.471 | 243 |
+| 04 | 179,60 | 6.437 | 3.551 | 261 |
+| 05 | 180,60 | 6.119 | 3.170 | 234 |
+| 06 | 184,21 | 6.120 | 3.170 | 251 |
+| 07 | 195,89 | 6.473 | 3.018 | 247 |
+| 08 | 163,97 | 6.616 | 3.006 | 196 |
+| 09 | 166,80 | 3.418 | 2.949 | 274 |
+
+Foram verificados 1.990 artefatos além dos nove breakdowns. A utilização da GPU chegou a 74% na fase de vídeo. Os contadores de cgroup chegaram a 1.101 s de CPU acumulada e 391 MiB de escrita nas janelas medidas de um episódio. Esses contadores compartilham o cgroup entre workers e incluem trabalho sobreposto. O maior pico de RAM ficou 116 MiB acima da reserva inicial. A calibração operacional eleva a reserva de vídeo para 8.000 MiB, com cerca de 21% de margem. A janela mantém 5.500 MiB de VRAM, a reserva de áudio mantém 4.500/3.500 MiB de VRAM/RAM e o orçamento global mantém 9.500/13.500 MiB.
+
 ## Testes e versões
 
 - Engine em container isolado com `pytest -v` · 108 aprovados.
 - REA em container POSIX · 6 aprovados, incluindo cancelamento forçado do grupo de processos e rejeição de checkpoint corrompido.
 - Cliente com `python -m unittest discover -s tests -v` · 21 aprovados.
 - A engine 1.1.0 expõe as novas rotas por episódio e mantém 1.0.0 como versão mínima do cliente. O cliente 1.1.0 usa `job-episodes` e `cancel --episode`.
+- Auditoria de documentação · 240 links locais em 21 documentos da engine e quatro fichas ou registros operacionais do host. Zero quebrados.
+
+## Comutação de produção
+
+| Entrega | Verificação |
+|---|---|
+| Engine `:8780` | 1.1.0, commit `8ec53b707c6bac6ffd2b6a02724b777f9da53736`, 108 testes no container com estado temporário |
+| REA `:8785` | Wrapper 0.2.0, commit `507edbf2aa637d54f863cc66aca528309393f82d`, dois workers configurados, CUDA e NVENC disponíveis |
+| Cliente | 1.1.0, commit `b78be2a83eecdbb12a41c9c6c19517345324bc0c` na main após validação da engine. O cliente instalado 1.0.0 passou no check sem autoatualização |
+| Saúde | 6/6 satélites. Renderer com PID 15912 e Studio com o mesmo container e horário de início |
+| Rollback | `m8-media8-engine:rollback-pre-plano012` e `m8-rea-video:rollback-pre-plano012` |
+| Backup | `C:\Users\Havenox\backups\media8\plano-012-20261211-211149` |
+
+As checagens de ociosidade registraram zero renders, chunks e jobs ativos e scheduler sem fila. Os fontes do REA foram exportados da revisão Git e verificados por SHA-256 no destino. A engine recebeu fast-forward a partir da main. O SQLite passou no `PRAGMA quick_check` antes e depois da migração e conservou os 628 IDs de jobs do backup. Os ensaios mantiveram as fontes reais e os pesos montados em leitura e os projetos, perfis e Brand-Kits existentes permaneceram no lugar.
 
 ## Radar para o Plano 013
 
