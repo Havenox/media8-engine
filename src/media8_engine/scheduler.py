@@ -25,6 +25,7 @@ SERVICE_PROFILES: dict[str, tuple[str, int, int]] = {
     "media8-engine": ("nvenc_fast", 400, 400),
     "nvenc-fast": ("nvenc_fast", 400, 400),
     "slice-broll": ("nvenc_fast", 400, 400),
+    "media-portaria": ("portaria_nvenc", 400, 400),
 }
 _DEFAULT_PROFILE = ("ai_heavy", 8000, 4000)
 _EXCLUSIVE_SERVICES = frozenset({"background-remover", "whisperx", "rea-video", "media8-qa", "hf-renderer"})
@@ -116,6 +117,7 @@ class ResourceScheduler(GpuLockManager):
             "ai_light_gpu": max(1, int(max_ai_light)),
             "render_hf": max(1, int(max_render_hf)),
             "nvenc_fast": max(1, int(max_nvenc_fast)),
+            "portaria_nvenc": 1,
         }
         self.max_heavy_streak = max(1, int(max_heavy_streak))
         self.anti_starvation_sec = 180.0
@@ -215,6 +217,13 @@ class ResourceScheduler(GpuLockManager):
         ):
             return False
         pool_counts = Counter(l.pool for l in self._active_leases.values())
+        if w.pool == "portaria_nvenc" and (
+            any(lease.service in _EXCLUSIVE_SERVICES for lease in self._active_leases.values())
+            or any(q.pool == "render_hf" and not q.cancelled for q in self._waiters)
+        ):
+            return False
+        if w.service in _EXCLUSIVE_SERVICES and pool_counts["portaria_nvenc"]:
+            return False
         if w.pool == "render_hf":
             if any(l.render_profile == "webgl-heavy" for l in self._active_leases.values()):
                 return False

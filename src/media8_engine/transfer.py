@@ -6,7 +6,6 @@ import asyncio
 import hashlib
 import mimetypes
 import shutil
-import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any, Literal
@@ -17,17 +16,17 @@ from fastapi import HTTPException, Request, UploadFile
 
 from pydantic import BaseModel, Field, model_validator
 
-from media8_engine import media_identity, storage_format, storage_manager, wave_cutter
+from media8_engine import media_identity, media_portaria, media_staging, storage_format, storage_manager, wave_cutter
 from media8_engine.config import Settings
-from media8_engine.storage_guard import StorageConflict
+from media8_engine.storage_guard import StorageConflict, mutation
 
 UploadTarget = Literal["inbox", "references", "recipe", "hf_assets"]
 FileScope = Literal["all", "inbox", "derived", "recipe", "hf", "renders"]
 
 _CHUNK_SIZE = 1 << 20  # 1 MiB
 _VIDEO_EXT = {".mov", ".mp4", ".m4v", ".mkv", ".webm", ".avi"}
-_IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".svg"}
-_AUDIO_EXT = {".wav", ".mp3", ".m4a", ".aac", ".flac"}
+_IMAGE_EXT = media_portaria.IMAGE_EXTENSIONS | {".svg"}
+_AUDIO_EXT = {".wav", ".mp3", ".m4a", ".aac", ".flac", ".opus", ".ogg"}
 
 
 def _validate_segment(seg: str, *, allow_empty: bool = False) -> str:
@@ -113,6 +112,9 @@ class MediaPreflightRequest(BaseModel):
     sha256: str = Field(pattern=r"^[a-fA-F0-9]{64}$")
     overwrite: bool = False
     idempotency_key: str | None = None
+    normalize: media_portaria.Normalize = "auto"
+    ref_resolution: media_portaria.RefResolution = "720p"
+    allow_sdr_master_transcode: bool = False
 
     @model_validator(mode="after")
     def require_destination(self):
@@ -135,6 +137,17 @@ class UploadReceipt(BaseModel):
     role: str
     reused: bool
     action: str
+    original_size: int
+    stored_size: int
+    bytes_saved: int
+    profile: str | None = None
+    encoder_used: str | None = None
+    gpu_fallback_reason: str | None = None
+    color_profile: dict | None = None
+    has_alpha: bool | None = None
+    master_preserved: bool = False
+    normalize_mode: str | None = None
+    planned_action: str | None = None
 
 
 class MediaReused(UploadReceipt):
@@ -182,10 +195,23 @@ def _receipt(record: dict, project_id: str, target: str, *, reused: bool, overwr
         deduplicated=reused, overwritten=overwritten, stored_path=record["stored_path"],
         original_sha256=record["original_sha256"], stored_sha256=record["stored_sha256"],
         role=record["role"], reused=reused, action=record["action"],
+        original_size=record["original_size"], stored_size=record["stored_size"],
+        bytes_saved=record["original_size"] - record["stored_size"],
+        **{key: record[key] for key in (
+            "profile", "encoder_used", "gpu_fallback_reason", "color_profile", "has_alpha",
+            "master_preserved", "normalize_mode", "planned_action",
+        ) if key in record},
     ).model_dump()
 
 
 def _existing_digest(dest: Path, path: str, sha: str, overwrite: bool) -> str | None:
+    if not dest.exists() and dest.parent.is_dir():
+        name_key = storage_format.path_key(dest.name)
+        sibling = next((p for p in dest.parent.iterdir()
+                        if p.name.casefold() == dest.name.casefold() and storage_format.path_key(p.name) == name_key), None)
+        if sibling is not None:
+            raise HTTPException(409, detail={"code": "destination_conflict", "stored_path": path,
+                                             "message": f"Já existe um destino com grafia {sibling.name!r}."})
     if not dest.exists():
         return None
     existing = media_identity.sha256_file(dest) if dest.is_file() else None
@@ -197,8 +223,49 @@ def _existing_digest(dest: Path, path: str, sha: str, overwrite: bool) -> str | 
     return existing
 
 
-def _reuse(proj: Path, records: list[dict], path: str, role: str, sha: str, size: int) -> dict | None:
-    record = media_identity.locate(proj, records, role, sha, size)
+def _reuse(proj: Path, records: list[dict], path: str, role: str, sha: str, size: int,
+           mode: str, normalize: media_portaria.Normalize, resolution: media_portaria.RefResolution,
+           *, mute_asset: bool = False, allow_sdr_master_transcode: bool = False,
+           audio_opus_enabled: bool = False, overwrite: bool = False) -> dict | None:
+    def accepts(record):
+        if normalize == "off" and record["action"] != "bypass":
+            return False
+        if normalize != "off" and mode != "active" and record["original_sha256"] != record["stored_sha256"]:
+            return False
+        if mode == "observe" and normalize == "auto" and record.get("normalize_mode") != "observe":
+            return False
+        if role == "reference" and record.get("ref_resolution", "720p") != resolution:
+            return False
+        if mute_asset != record.get("mute_asset", False):
+            return False
+        if normalize == "auto" and mode == "active":
+            if record.get("allow_sdr_master_transcode", False) != allow_sdr_master_transcode:
+                return False
+            if record.get("profile") in {"audio", "audio_opus"} and (
+                record.get("audio_opus_enabled", False) != audio_opus_enabled
+            ):
+                return False
+        # Active uploads may reuse a validated active result, never a bypass or observation.
+        # Pre-015B records remain valid for mode off.
+        return mode != "active" or normalize == "off" or role == "recipe" or record.get("normalize_mode") == "active"
+
+    record = media_identity.locate(proj, records, role, sha, size, accepts)
+    if record:
+        requested = proj / path
+        if record["stored_path"] != path and _existing_digest(requested, path, sha, overwrite) not in (None, sha):
+            return None
+        candidate = requested.with_suffix(Path(record["stored_path"]).suffix)
+        candidate_path = candidate.relative_to(proj).as_posix()
+        if candidate_path != record["stored_path"]:
+            existing = _existing_digest(candidate, candidate_path, record["stored_sha256"], overwrite)
+            other = next((r for r in records if r["stored_path"] == candidate_path), None)
+            if existing is not None and (existing != record["stored_sha256"] or (
+                other and other["original_sha256"] != sha
+            )):
+                if overwrite:
+                    return None
+                raise HTTPException(409, detail={"code": "destination_conflict", "stored_path": candidate_path,
+                                                 "stored_sha256": existing})
     if record and media_identity.add_alias(record, path):
         media_identity.save(proj, records)
     return record
@@ -231,11 +298,13 @@ def preflight(settings: Settings, project_id: str, req: MediaPreflightRequest) -
     sha = req.sha256.lower()
     try:
         with _identity_lock(settings, proj):
-            existing = _existing_digest(dest, rel, sha, req.overwrite)
-            if existing is None or existing == sha:
-                record = _reuse(proj, media_identity.load(proj), rel, req.role, sha, req.size_bytes)
-                if record:
-                    return MediaReused(**_receipt(record, project_id, target, reused=True)).model_dump()
+            mode, opus = media_portaria.policy(settings)
+            record = _reuse(proj, media_identity.load(proj), rel, req.role, sha, req.size_bytes,
+                            mode, req.normalize, req.ref_resolution, audio_opus_enabled=opus,
+                            allow_sdr_master_transcode=req.allow_sdr_master_transcode, overwrite=req.overwrite)
+            if record:
+                return MediaReused(**_receipt(record, project_id, target, reused=True)).model_dump()
+            _existing_digest(dest, rel, sha, req.overwrite)
             limit = settings.max_upload_mb * 1024 * 1024
             if limit > 0 and req.size_bytes > limit:
                 raise HTTPException(413, detail="O arquivo excede o limite de upload configurado.")
@@ -244,8 +313,7 @@ def preflight(settings: Settings, project_id: str, req: MediaPreflightRequest) -
                 parent = parent.parent
             if not parent.is_dir():
                 raise HTTPException(409, detail="Um componente do destino não é um diretório.")
-            if shutil.disk_usage(parent).free < req.size_bytes:
-                raise HTTPException(507, detail="Espaço insuficiente no volume do projeto.")
+            media_staging.check_space(parent, req.size_bytes + settings.media_portaria_min_free_mb * 1024 * 1024)
     except portalocker.exceptions.LockException as exc:
         raise StorageConflict("Índice de mídia ocupado. Tente novamente.") from exc
     return MediaUploadRequired(
@@ -254,23 +322,58 @@ def preflight(settings: Settings, project_id: str, req: MediaPreflightRequest) -
     ).model_dump()
 
 
-def _commit_upload(settings, proj, dest, tmp, target, project_id, sha, total, overwrite, origin):
+def _commit_upload(settings, proj, requested, dest, tmp, target, project_id, sha, total, overwrite, origin,
+                   facts, stored_sha, stored_size, normalize, resolution, mute_asset, reserve, provenance):
     path = dest.relative_to(proj).as_posix()
-    role = _role(proj, dest, target)
+    requested_path = requested.relative_to(proj).as_posix()
+    role = _role(proj, requested, target)
+    mode = facts["normalize_mode"]
     try:
-        with _identity_lock(settings, proj):
-            existing = _existing_digest(dest, path, sha, overwrite)
+        with mutation(settings, project_id), _identity_lock(settings, proj):
+            if not proj.is_dir() or (settings.projects_dir / project_id).resolve() != proj:
+                raise HTTPException(409, detail="Projeto saiu do tier HOT durante o upload.")
+            if _resolve_strict(proj, dest) != dest or _resolve_strict(proj, requested) != requested:
+                raise HTTPException(409, detail="Destino mudou durante o upload.")
             records = media_identity.load(proj)
-            if existing is None or existing == sha:
-                record = _reuse(proj, records, path, role, sha, total)
+            registered = next((r for r in records if r["stored_path"] == path), None)
+            same_source = registered is not None and registered["original_sha256"] == sha
+            if requested != dest:
+                _existing_digest(requested, requested_path, sha, overwrite)
+            existing = _existing_digest(dest, path, stored_sha, overwrite or same_source)
+            if registered and not same_source and existing is not None and not overwrite:
+                raise HTTPException(409, detail={"code": "destination_conflict", "stored_path": path,
+                                                 "stored_sha256": existing})
+            if not overwrite or existing is None:
+                record = _reuse(proj, records, requested_path, role, sha, total, mode, normalize, resolution,
+                                mute_asset=mute_asset, audio_opus_enabled=facts["audio_opus_enabled"],
+                                allow_sdr_master_transcode=facts["allow_sdr_master_transcode"], overwrite=overwrite)
                 if record:
                     return _receipt(record, project_id, target, reused=True)
-            record = media_identity.commit(records, path, role, sha, total, origin)
-            if existing != sha:
+            record = media_identity.commit(
+                records, path, role, sha, total, origin, **facts, stored_sha256=stored_sha,
+                stored_size=stored_size, original_name=requested.name, mute_asset=mute_asset,
+                **({"provenance": provenance} if provenance else {}),
+            )
+            media_identity.add_alias(record, requested_path)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            backup = tmp.with_name("previous")
+            replace = existing != stored_sha
+            if replace and existing is not None:
+                reserve(dest.stat().st_size)
+                shutil.copy2(dest, backup)
+                reserve(0)
+            if replace:
                 tmp.replace(dest)
-            media_identity.save(proj, records)
-            return _receipt(record, project_id, target, reused=existing == sha,
-                            overwritten=existing is not None and existing != sha)
+            try:
+                media_identity.save(proj, records)
+            except BaseException:
+                if backup.exists():
+                    backup.replace(dest)
+                elif replace:
+                    dest.unlink()
+                raise
+            return _receipt(record, project_id, target, reused=existing == stored_sha,
+                            overwritten=existing is not None and replace)
     except portalocker.exceptions.LockException as exc:
         raise StorageConflict("Índice de mídia ocupado. Tente novamente.") from exc
 
@@ -286,38 +389,69 @@ async def _write_stream_atomic(
     overwrite: bool,
     expected_sha256: str | None,
     origin: str = "upload",
+    normalize: media_portaria.Normalize = "auto",
+    ref_resolution: media_portaria.RefResolution = "720p",
+    scheduler=None,
+    cpu_pool=None,
+    size_hint: int | None = None,
+    mute_asset: bool = False,
+    provenance: dict | None = None,
+    allow_sdr_master_transcode: bool = False,
 ) -> dict[str, Any]:
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_name(f".{dest.name}.{uuid.uuid4().hex}.part")
     max_upload_mb = settings.max_upload_mb
     max_bytes = max_upload_mb * 1024 * 1024
     expected = expected_sha256.strip().lower() if expected_sha256 else None
     h = hashlib.sha256()
     total = 0
-    try:
+    if size_hint is not None and max_bytes > 0 and size_hint > max_bytes:
+        raise HTTPException(413, detail=f"Upload excede o limite configurado de {max_upload_mb} MB.")
+    role = _role(proj, dest, target)
+    with media_staging.stage_upload(settings, size_hint) as (directory, reserve):
+        tmp = directory / ("source" + dest.suffix.lower())
         with tmp.open("xb") as out:
             async for chunk in chunks:
                 total += len(chunk)
                 if max_bytes > 0 and total > max_bytes:
                     raise HTTPException(413, detail=f"Upload excede o limite configurado de {max_upload_mb} MB.")
                 h.update(chunk)
+                reserve(max(len(chunk), (size_hint or 0) - total + len(chunk)))
                 out.write(chunk)
+        reserve(0)
 
         actual_sha = h.hexdigest()
         if expected and actual_sha != expected:
             raise HTTPException(400, detail=f"SHA-256 divergente: esperado {expected}, recebido {actual_sha}.")
 
-        # Once publication starts, keep the storage fence and the stage alive until it finishes.
+        rel = dest.relative_to(proj).as_posix()
+        mode, opus = media_portaria.policy(settings)
+        with mutation(settings, project_id), _identity_lock(settings, proj):
+            record = _reuse(proj, media_identity.load(proj), rel, role, actual_sha, total, mode, normalize,
+                            ref_resolution, mute_asset=mute_asset, audio_opus_enabled=opus,
+                            allow_sdr_master_transcode=allow_sdr_master_transcode, overwrite=overwrite)
+            if record:
+                return _receipt(record, project_id, target, reused=True)
+
+        actual_suffix = await media_portaria.container_suffix(tmp) if origin == "url_ingest" else None
+        if actual_suffix and actual_suffix != tmp.suffix:
+            tmp = tmp.rename(tmp.with_suffix(actual_suffix))
+        output, facts = await media_portaria.normalize_media(
+            settings, scheduler, tmp, role, normalize, ref_resolution,
+            cpu_pool or asyncio.Semaphore(settings.media_portaria_cpu_slots), reserve_output=reserve,
+            mute_asset=mute_asset, allow_sdr_master_transcode=allow_sdr_master_transcode,
+        )
+        reserve(0)
+        published = dest if output == tmp and not actual_suffix else dest.with_suffix(output.suffix)
+        stored_sha = actual_sha if output == tmp else await asyncio.to_thread(media_identity.sha256_file, output)
+        stored_size = output.stat().st_size
         commit = asyncio.create_task(asyncio.to_thread(
-            _commit_upload, settings, proj, dest, tmp, target, project_id, actual_sha, total, overwrite, origin,
+            _commit_upload, settings, proj, dest, published, output, target, project_id, actual_sha, total,
+            overwrite, origin, facts, stored_sha, stored_size, normalize, ref_resolution, mute_asset, reserve, provenance,
         ))
         try:
             return await asyncio.shield(commit)
         except asyncio.CancelledError:
             await asyncio.shield(commit)
             raise
-    finally:
-        tmp.unlink(missing_ok=True)
 
 
 async def stream_upload_multipart(
@@ -329,9 +463,11 @@ async def stream_upload_multipart(
     subdir: str = "",
     overwrite: bool = False,
     expected_sha256: str | None = None,
+    **portaria,
 ) -> dict[str, Any]:
-    proj = ensure_project_hot_for_write(settings, project_id).resolve()
-    dest = _destination(proj, target, subdir, upload.filename)
+    with mutation(settings, project_id):
+        proj = ensure_project_hot_for_write(settings, project_id).resolve()
+        dest = _destination(proj, target, subdir, upload.filename)
 
     async def _gen() -> AsyncIterator[bytes]:
         while True:
@@ -349,6 +485,8 @@ async def stream_upload_multipart(
         chunks=_gen(),
         overwrite=overwrite,
         expected_sha256=expected_sha256,
+        size_hint=upload.size,
+        **portaria,
     )
 
 
@@ -362,9 +500,12 @@ async def stream_upload_raw(
     subdir: str = "",
     overwrite: bool = False,
     expected_sha256: str | None = None,
+    **portaria,
 ) -> dict[str, Any]:
-    proj = ensure_project_hot_for_write(settings, project_id).resolve()
-    dest = _destination(proj, target, subdir, filename)
+    with mutation(settings, project_id):
+        proj = ensure_project_hot_for_write(settings, project_id).resolve()
+        dest = _destination(proj, target, subdir, filename)
+    length = request.headers.get("content-length", "")
 
     return await _write_stream_atomic(
         settings=settings,
@@ -375,6 +516,8 @@ async def stream_upload_raw(
         chunks=request.stream(),
         overwrite=overwrite,
         expected_sha256=expected_sha256,
+        size_hint=int(length) if length.isdecimal() else None,
+        **portaria,
     )
 
 
@@ -457,7 +600,9 @@ def resolve_download_file(settings: Settings, project_id: str, rel_path: str, *,
                     break
     if not target.is_file():
         raise FileNotFoundError(f"Arquivo não encontrado: {rel_path}")
-    media_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+    media_type = "audio/ogg" if target.suffix.lower() == ".opus" else (
+        mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+    )
     return target, media_type
 
 

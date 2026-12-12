@@ -42,7 +42,7 @@ def test_preflight_auth_reuse_alias_conflict_and_physical_verification(tmp_path,
         initial = client.post(BASE + "/upload-raw", params={"filename": "camera.mp4"}, content=data).json()
         assert initial["stored_path"] == "inbox/camera.mp4"
         assert initial["original_sha256"] == initial["stored_sha256"] == request["sha256"]
-        assert initial["action"] == "pass_through" and initial["reused"] is False
+        assert initial["action"] == "bypass" and initial["reused"] is False
 
         alias = {**request, "filename": "another-name.mp4"}
         reused = client.post(PREFLIGHT, json=alias).json()

@@ -12,7 +12,7 @@ from pathlib import Path
 from time import perf_counter
 from typing import Any
 
-from . import gsap_asset, recipe
+from . import gsap_asset, media_portaria, recipe
 from media8_engine.brand_kits import (
     DEFAULTS_PADRAO_OURO_V2,
     deep_merge as _deep_merge,
@@ -127,13 +127,29 @@ def _extract_last_frame(cut_mp4: Path, hf_dir: Path) -> str | None:
         return None
     out = hf_dir / "assets" / "gerado" / "ultimo_quadro.png"
     out.parent.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.run(
-        ["ffmpeg", "-v", "error", "-y", "-sseof", "-0.08", "-i", str(cut_mp4), "-frames:v", "1", str(out)],
-        capture_output=True,
-        text=True,
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_streams", "-of", "json", str(cut_mp4)],
+        capture_output=True, text=True,
     )
-    if proc.returncode == 0 and out.is_file():
-        return "assets/gerado/ultimo_quadro.png"
+    streams = json.loads(probe.stdout).get("streams", []) if probe.returncode == 0 else []
+    if not streams:
+        return None
+    decoder = media_portaria.vp_decoder(streams[0])
+    pixel_format = ["-pix_fmt", "rgba"] if media_portaria.declares_alpha(streams[0]) else []
+    tmp = out.with_name(".ultimo_quadro.png")
+    try:
+        for seek in (["-sseof", "-1"], []):
+            tmp.unlink(missing_ok=True)
+            proc = subprocess.run(
+                ["ffmpeg", "-v", "error", "-y", *seek, *decoder, "-i", str(cut_mp4),
+                 "-map", "0:v:0", *pixel_format, "-update", "1", str(tmp)],
+                capture_output=True, text=True,
+            )
+            if proc.returncode == 0 and tmp.is_file():
+                tmp.replace(out)
+                return "assets/gerado/ultimo_quadro.png"
+    finally:
+        tmp.unlink(missing_ok=True)
     return None
 
 

@@ -23,7 +23,7 @@ from media8_engine.storage_guard import guarded_work, mutation
 
 
 def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: EngineJobQueue | None = None,
-                      *, run_qa=None, run_transcription=None) -> MCPServer:
+                      *, run_qa=None, run_transcription=None, portaria_cpu=None) -> MCPServer:
     qa_runner = run_qa
     mcp = MCPServer("media8-engine")
 
@@ -317,7 +317,7 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         batch_id: str | None = None,
         retain_intermediate: bool = False,
     ) -> str:
-        """Renderiza no hf-renderer GPU (:9847), aplica mixagem (-14 LUFS) opcional e valida via qa-gate. Com async_job=True retorna job_id imediato."""
+        """Renderiza no hf-renderer GPU (:9847), aplica mixagem (-14 LUFS) opcional e valida via qa-gate. retain_intermediate=True guarda o render bruto quando houver mixagem. Com async_job=True retorna job_id imediato."""
         from . import visual_qa
         visual_qa.project(settings, project_id)
         try:
@@ -407,7 +407,7 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         """Lista os 21 tipos de SFX suportados por plano_sfx e trilhas musicais disponíveis."""
         return json.dumps(camera_captions.list_sfx_library(settings), ensure_ascii=False, indent=2)
 
-    @project_tool
+    @mcp.tool()
     async def m8_ingest_url(
         url: str,
         intent: str = "inspect",
@@ -420,8 +420,10 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         prepare_broll: bool = True,
         max_resolution: str | None = None,
         normalize_mode: str | None = None,
+        normalize: Literal["auto", "off"] = "auto",
+        ref_resolution: Literal["720p", "1080p"] = "720p",
     ) -> str:
-        """Baixa ou inspeciona vídeo via m8-media-downloader (zero lixo em tmpfs) conforme intent: inspect, rea_analyze, save_inbox, save_reference ou save_asset. Para retorno binário ao PC local use CLI m8 ingest-url --intent return."""
+        """Inspeciona vídeo ou salva mídia via Portaria conforme intent. Use stored_path na receita. normalize='off' preserva os bytes recebidos. ref_resolution controla o perfil save_reference. Para retorno binário use m8 ingest-url --intent return."""
         if intent == "return":
             raise ValueError("intent='return' devolve MP4 binário por streaming; use CLI `m8 ingest-url --intent return --out arquivo.mp4` ou POST /v1/ingest-url.")
         req = IngestUrlRequest(
@@ -436,8 +438,14 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
             prepare_broll=prepare_broll,
             max_resolution=max_resolution,
             normalize_mode=normalize_mode,
+            normalize=normalize,
+            ref_resolution=ref_resolution,
         )
-        res = await url_ingest.handle_ingest_url(settings, gpu_lock, req)
+        if intent == "rea_analyze":
+            with mutation(settings, project_id):
+                res = await url_ingest.handle_ingest_url(settings, gpu_lock, req, cpu_pool=portaria_cpu)
+        else:
+            res = await url_ingest.handle_ingest_url(settings, gpu_lock, req, cpu_pool=portaria_cpu)
         return json.dumps(res, ensure_ascii=False, indent=2)
 
     @mcp.tool()

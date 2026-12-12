@@ -14,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.routing import APIRoute
 
+from media8_engine import media_portaria
 from media8_engine import (
     __version__,
     ENGINE_VERSION,
@@ -126,7 +127,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                options.get("diarize", False), options.get("align", True))
         return await whisper_lane.submit(lambda: whisperx.transcribe(**options), batch=batch_id, cache_key=key)
 
-    mcp_srv = create_mcp_server(cfg, gpu_lock, job_queue=job_queue,
+    portaria_cpu = asyncio.Semaphore(cfg.media_portaria_cpu_slots)
+    mcp_srv = create_mcp_server(cfg, gpu_lock, job_queue=job_queue, portaria_cpu=portaria_cpu,
                                run_qa=run_qa, run_transcription=run_transcription)
     mcp_app = mcp_srv.streamable_http_app(
         streamable_http_path="/",
@@ -159,7 +161,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     class ProjectMutationRoute(APIRoute):
         def get_route_handler(self):
             handler = super().get_route_handler()
-            if not self.path.startswith("/v1/projects/{project_id}/") or "/storage/" in self.path or not (
+            if (not self.path.startswith("/v1/projects/{project_id}/") or "/storage/" in self.path
+                or self.path.endswith(("/upload", "/upload-raw"))) or not (
                 self.methods & {"POST", "PUT", "PATCH", "DELETE"}
             ):
                 return handler
@@ -255,11 +258,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/health")
     async def health():
+        portaria_mode, portaria_opus = media_portaria.policy(cfg)
         return {
             "status": "ok",
             "version": __version__,
             "engine_version": ENGINE_VERSION,
             "min_client_version": MIN_CLIENT_VERSION,
+            "media_portaria": {"mode": portaria_mode, "audio_opus_enabled": portaria_opus},
             "gpu": inspect_gpu(),
             "capabilities": inspect_runtime_caps(),
             "gpu_lock": await gpu_lock.status(),
@@ -282,7 +287,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         operation: str,
         coro_fn: Callable[[], Awaitable[object]],
     ):
-        coro_fn = guarded_work(cfg, project_id, coro_fn)
+        if operation not in {"ingest_url:save_inbox", "ingest_url:save_reference", "ingest_url:save_asset"}:
+            coro_fn = guarded_work(cfg, project_id, coro_fn)
         if async_job:
             ticket = job_queue.submit_async(
                 coro_fn, project_id=project_id, operation=operation, batch_id=batch_id,
@@ -442,6 +448,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         subdir: str = Query(default=""),
         overwrite: bool = Query(default=False),
         expected_sha256: str | None = Query(default=None),
+        normalize: media_portaria.Normalize = Query(default="auto"),
+        ref_resolution: media_portaria.RefResolution = Query(default="720p"),
+        allow_sdr_master_transcode: bool = Query(default=False),
     ):
         _validate_id(project_id)
         return await transfer.stream_upload_multipart(
@@ -452,6 +461,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             subdir=subdir,
             overwrite=overwrite,
             expected_sha256=expected_sha256,
+            normalize=normalize, ref_resolution=ref_resolution, scheduler=gpu_lock, cpu_pool=portaria_cpu,
+            allow_sdr_master_transcode=allow_sdr_master_transcode,
         )
 
     @app.post("/v1/projects/{project_id}/upload-raw", dependencies=[Depends(require_api_key)], response_model=transfer.UploadReceipt)
@@ -464,6 +475,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         overwrite: bool = Query(default=False),
         expected_sha256: str | None = Query(default=None),
         x_expected_sha256: Annotated[str | None, Header(alias="X-Expected-SHA256")] = None,
+        normalize: media_portaria.Normalize = Query(default="auto"),
+        ref_resolution: media_portaria.RefResolution = Query(default="720p"),
+        allow_sdr_master_transcode: bool = Query(default=False),
     ):
         _validate_id(project_id)
         sha = expected_sha256 or x_expected_sha256
@@ -476,6 +490,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             subdir=subdir,
             overwrite=overwrite,
             expected_sha256=sha,
+            normalize=normalize, ref_resolution=ref_resolution, scheduler=gpu_lock, cpu_pool=portaria_cpu,
+            allow_sdr_master_transcode=allow_sdr_master_transcode,
         )
 
     @app.get("/v1/projects/{project_id}/files", dependencies=[Depends(require_api_key)])
@@ -704,7 +720,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         return await _run_or_enqueue(async_job, batch_id, project_id, "cutout", _work)
 
-    @app.post("/v1/ingest/url", dependencies=[Depends(require_api_key)])
+    @app.post("/v1/ingest/url", dependencies=[Depends(require_api_key)], operation_id="ingest_url_legacy")
     @app.post("/v1/ingest-url", dependencies=[Depends(require_api_key)])
     async def ingest_url_endpoint(
         req: IngestUrlRequest,
@@ -715,7 +731,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail="intent='return' devolve stream MP4 direto e não suporta async_job=true.")
 
         async def _work():
-            return await url_ingest.handle_ingest_url(cfg, gpu_lock, req)
+            return await url_ingest.handle_ingest_url(cfg, gpu_lock, req, cpu_pool=portaria_cpu)
 
         return await _run_or_enqueue(async_job, batch_id, req.project_id, f"ingest_url:{req.intent}", _work)
 

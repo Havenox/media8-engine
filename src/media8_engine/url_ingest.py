@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
-import json
 import re
 import shutil
-import time
 import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -18,10 +15,11 @@ import aiofiles
 from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 
-from media8_engine import asset_curator, clients, transfer
+from media8_engine import clients, transfer
 from media8_engine.config import Settings
 from media8_engine.gpu_lock import GpuLockManager
 from media8_engine.schemas import IngestUrlRequest
+from media8_engine.storage_guard import mutation
 
 _CHUNK_BYTES = 1 << 20
 _METRIC_HEADERS = {
@@ -74,22 +72,6 @@ def _safe_mp4_name(target_name: str | None, meta: dict[str, Any]) -> str:
     return clean
 
 
-def _require_hot_project(settings: Settings, project_id: str | None) -> Path:
-    if not project_id or not project_id.strip() or any(c in project_id for c in ("/", "\\", "..")):
-        raise HTTPException(status_code=400, detail="project_id válido é obrigatório para intents save_*.")
-    return transfer.ensure_project_hot_for_write(settings, project_id.strip()).resolve()
-
-
-def _append_provenance(proj: Path, entry: dict[str, Any]) -> None:
-    try:
-        recipe_dir = proj / "recipe"
-        recipe_dir.mkdir(parents=True, exist_ok=True)
-        with (recipe_dir / "ingest_sources.jsonl").open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps({"ts": time.time(), **entry}, ensure_ascii=False) + "\n")
-    except Exception:
-        pass
-
-
 async def _stream_to_temp_file(dl_resp: Any, dest: Path, expected_sha256: str | None) -> int:
     dest.parent.mkdir(parents=True, exist_ok=True)
     h = hashlib.sha256()
@@ -113,6 +95,8 @@ async def handle_ingest_url(
     settings: Settings,
     gpu_lock: GpuLockManager,
     req: IngestUrlRequest,
+    *,
+    cpu_pool=None,
 ) -> dict[str, Any] | StreamingResponse:
     if req.intent == "inspect":
         return await clients.inspect_url_via_downloader(settings, url=req.url)
@@ -215,71 +199,42 @@ async def handle_ingest_url(
                 shutil.rmtree(stage_dir, ignore_errors=True)
 
     # save_inbox | save_reference | save_asset
-    proj = _require_hot_project(settings, req.project_id)
-    project_id = proj.name
+    project_slug = req.project_id.strip() if req.project_id else None
+    if not project_slug or any(c in project_slug for c in ("/", "\\", "..")):
+        raise HTTPException(400, detail="project_id válido é obrigatório para intents save_*.")
+    with mutation(settings, project_slug):
+        proj = transfer.ensure_project_hot_for_write(settings, project_slug).resolve()
+        project_id = proj.name
 
     stack, dl_resp = await clients.open_downloader_stream(
         settings,
         url=req.url,
-        max_height=req.max_height,
-        normalize_h264=req.normalize_h264,
-        **policy,
+        max_resolution="source",
+        normalize_h264=False,
     )
-    meta = _media_headers_dict(dl_resp.headers)
-    safe_name = _safe_mp4_name(req.target_name, meta)
-
-    if req.intent in ("save_inbox", "save_reference"):
-        target = "inbox" if req.intent == "save_inbox" else "references"
-        dest = transfer._destination(proj, target, req.subdir, safe_name)
-        try:
-            write_res = await transfer._write_stream_atomic(
-                settings=settings,
-                proj=proj,
-                dest=dest,
-                target=target,
-                project_id=project_id,
-                chunks=dl_resp.aiter_bytes(_CHUNK_BYTES),
-                overwrite=req.overwrite,
-                expected_sha256=meta["sha256"],
-                origin="url_ingest",
-            )
-        finally:
-            await stack.aclose()
-
-        _append_provenance(proj, {"intent": req.intent, "url": req.url, "rel_path": write_res["rel_path"], "media": meta})
-        return {"intent": req.intent, "url": req.url, "media": meta, **write_res}
-
-    broll_dst = proj / "hf" / "assets" / "stock" / safe_name
-    legacy_dst = proj / "derived" / "brolls" / safe_name
-    if not req.overwrite and (broll_dst.exists() or legacy_dst.exists()):
-        await stack.aclose()
-        raise HTTPException(
-            status_code=409,
-            detail=f"B-roll {broll_dst.name!r} já existe no projeto. Use overwrite=true.",
-        )
-
-    stage_dir = settings.ingest_tmp_dir / f"asset_{uuid.uuid4().hex[:10]}"
-    stage_dir.mkdir(parents=True, exist_ok=True)
-    tmp_mp4 = stage_dir / safe_name
     try:
-        try:
-            await _stream_to_temp_file(dl_resp, tmp_mp4, meta["sha256"])
-        finally:
-            await stack.aclose()
-
-        async def prepare():
-            return await asyncio.to_thread(
-                asset_curator.prepare_broll_asset,
-                settings, project_id, source_path=tmp_mp4, output_name=safe_name,
-                reencode_gop12=req.prepare_broll,
+        meta = _media_headers_dict(dl_resp.headers)
+        if req.normalize == "off" and (
+            meta["transcoded"] or meta.get("remux_only") or (
+                meta.get("input_bytes") is not None and meta["input_bytes"] != meta.get("output_bytes")
             )
-
-        if req.prepare_broll:
-            async with gpu_lock.hold("media8-engine", "nvenc-fast", "ingest-broll"):
-                prep_res = await prepare()
-        else:
-            prep_res = await prepare()
-        _append_provenance(proj, {"intent": "save_asset", "url": req.url, "rel_path": prep_res["rel_path"], "media": meta})
-        return {"intent": "save_asset", "url": req.url, "media": meta, **prep_res}
+        ):
+            raise HTTPException(422, detail="O downloader alterou o contêiner ou a mídia antes do bypass. Envie o original por upload.")
+        safe_name = transfer.sanitize_filename(req.target_name) if req.target_name else _safe_mp4_name(None, meta)
+        target = {"save_inbox": "inbox", "save_reference": "references", "save_asset": "hf_assets"}[req.intent]
+        subdir = "/".join(filter(None, ("stock" if target == "hf_assets" else "", req.subdir)))
+        dest = transfer._destination(proj, target, subdir, safe_name)
+        write_res = await transfer._write_stream_atomic(
+            settings=settings, proj=proj, dest=dest, target=target, project_id=project_id,
+            chunks=dl_resp.aiter_bytes(_CHUNK_BYTES), overwrite=req.overwrite, expected_sha256=meta["sha256"],
+            origin="url_ingest", normalize=req.normalize, ref_resolution=req.ref_resolution, scheduler=gpu_lock,
+            cpu_pool=cpu_pool, size_hint=meta["size_bytes"], mute_asset=target == "hf_assets" and req.prepare_broll,
+            provenance={"url": req.url, "intent": req.intent, "media": meta},
+        )
+        if target == "hf_assets":
+            stored = Path(write_res["stored_path"])
+            write_res.update(hf_asset=stored.relative_to("hf").as_posix(), broll=str(proj / stored),
+                             role="broll", size_mb=round(write_res["stored_size"] / (1024 * 1024), 2))
+        return {"intent": req.intent, "url": req.url, "media": meta, **write_res}
     finally:
-        shutil.rmtree(stage_dir, ignore_errors=True)
+        await stack.aclose()

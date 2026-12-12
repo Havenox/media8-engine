@@ -39,11 +39,13 @@ def save(project: Path, records: list[dict]) -> None:
             temporary.unlink(missing_ok=True)
 
 
-def locate(project: Path, records: list[dict], role: str, sha: str, size: int) -> dict | None:
+def locate(project: Path, records: list[dict], role: str, sha: str, size: int, accepts=lambda record: True) -> dict | None:
     for record in records:
         if (record["role"], record["original_sha256"], record["original_size"], record["status"]) != (
             role, sha, size, "committed"
         ):
+            continue
+        if not accepts(record):
             continue
         stored = (project / record["stored_path"]).resolve()
         if project not in stored.parents:
@@ -57,7 +59,7 @@ def locate(project: Path, records: list[dict], role: str, sha: str, size: int) -
     return None
 
 
-def commit(records: list[dict], path: str, role: str, sha: str, size: int, origin: str) -> dict:
+def commit(records: list[dict], path: str, role: str, sha: str, size: int, origin: str, **fields) -> dict:
     now = datetime.now(timezone.utc).isoformat()
     records[:] = [record for record in records if record["stored_path"] != path]
     record = {
@@ -66,6 +68,7 @@ def commit(records: list[dict], path: str, role: str, sha: str, size: int, origi
         "role": role, "original_name": Path(path).name, "aliases": [],
         "action": "pass_through", "origin": origin, "status": "committed",
         "created_at": now, "updated_at": now,
+        **fields,
     }
     records.append(record)
     return record

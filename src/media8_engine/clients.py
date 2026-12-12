@@ -6,6 +6,7 @@ from contextlib import AsyncExitStack
 import asyncio
 import hashlib
 import json
+import mimetypes
 import tempfile
 import time
 import uuid
@@ -358,7 +359,8 @@ async def _publish_cutout(settings, gpu_lock, clip_path, out_path, config_obj, p
         async with httpx.AsyncClient(timeout=900.0) as client:
             try:
                 with clip_path.open("rb") as f_bin:
-                    files = {"files": (clip_path.name, f_bin, "video/mp4")}
+                    content_type = mimetypes.guess_type(clip_path.name)[0] or "application/octet-stream"
+                    files = {"files": (clip_path.name, f_bin, content_type)}
                     data = {"config": json.dumps(config_obj)}
                     r = await client.post(f"{settings.bgr_url.rstrip('/')}/v1/jobs", files=files, data=data, headers=headers)
                     r.raise_for_status()

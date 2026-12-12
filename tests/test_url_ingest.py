@@ -128,25 +128,11 @@ def test_ingest_url_save_routes_respect_warm_lock_and_broll(tmp_path: Path, monk
     sample = b"BROLL_RAW_" * 256
 
     async def _fake_stream(_cfg, **_kwargs):
+        assert _kwargs["normalize_h264"] is False
+        assert _kwargs["max_resolution"] == "source"
         return AsyncExitStack(), _FakeStreamResp(sample)
 
-    def _fake_prepare(settings: Settings, project_id: str, *, source_path: Path, output_name: str, **_kwargs):
-        dst = settings.projects_dir / project_id / "derived" / "brolls" / output_name
-        hf_dst = settings.projects_dir / project_id / "hf" / "assets" / "stock" / output_name
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        hf_dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source_path, dst)
-        shutil.copy2(source_path, hf_dst)
-        return {
-            "project_id": project_id,
-            "broll": str(dst),
-            "rel_path": f"derived/brolls/{output_name}",
-            "hf_asset": f"assets/stock/{output_name}",
-            "size_mb": 0.01,
-        }
-
     monkeypatch.setattr("media8_engine.url_ingest.clients.open_downloader_stream", _fake_stream)
-    monkeypatch.setattr("media8_engine.url_ingest.asset_curator.prepare_broll_asset", _fake_prepare)
 
     with TestClient(app) as client:
         r_ref = client.post(
@@ -172,7 +158,9 @@ def test_ingest_url_save_routes_respect_warm_lock_and_broll(tmp_path: Path, monk
             },
         )
         assert r_asset.status_code == 200
-        assert (cfg.projects_dir / "proj_url" / "derived" / "brolls" / "stock_b1.mp4").is_file()
+        assert r_asset.json()["stored_path"] == "hf/assets/stock/stock_b1.mp4"
+        assert r_asset.json()["action"] == "bypass"
+        assert not (cfg.projects_dir / "proj_url" / "derived" / "brolls" / "stock_b1.mp4").exists()
         assert (cfg.projects_dir / "proj_url" / "hf" / "assets" / "stock" / "stock_b1.mp4").is_file()
         assert list(cfg.ingest_tmp_dir.iterdir()) == []
 
