@@ -9,7 +9,7 @@ import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
 from time import perf_counter
-from typing import Annotated, Awaitable, Callable
+from typing import Annotated, Awaitable, Callable, Literal
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -894,9 +894,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(409,str(exc)) from exc
 
     @app.post("/v1/projects/{project_id}/visual-qa/capture", dependencies=[Depends(require_api_key)])
-    async def visual_capture(project_id: str, async_job: bool = Query(default=False), batch_id: str | None = Query(default=None)):
+    async def visual_capture(project_id: str, async_job: bool = Query(default=False), batch_id: str | None = Query(default=None),
+                             capture_mode: Literal["full_draft", "direct_checkpoints"] | None = Query(default=None)):
         return await _run_or_enqueue(async_job, batch_id, project_id, "visual_qa",
-                                     lambda: visual_qa.capture_composition(cfg, gpu_lock, project_id))
+                                     lambda: visual_qa.capture_composition(cfg, gpu_lock, project_id, capture_mode=capture_mode))
 
     @app.get("/v1/projects/{project_id}/approve", dependencies=[Depends(require_api_key)])
     def approval_status(project_id: str):

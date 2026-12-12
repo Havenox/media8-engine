@@ -169,12 +169,15 @@ def compile_project_scenes(settings: Settings, project_id: str, spec: dict[str, 
     with recipe.publication(project):
         from .legacy_recipe import approved_output, preserve_output
         archived = approved_output(project, spec)
-        result = _compile(settings, project_id, spec, force_unlocked_only=force_unlocked_only)
+        result, checkpoint_plan = _compile(settings, project_id, spec, force_unlocked_only=force_unlocked_only)
         if archived:
             preserve_output(project, archived)
             result["preserved_legacy_output"] = True
         from .composition import composition_hash
         result["composition_hash"] = composition_hash(project)
+        if not checkpoint_plan["ineligible_reason"]:
+            checkpoint_plan["composition_hash"] = result["composition_hash"]
+        recipe.library.write(project / "recipe/visual-checkpoint-plan.json", checkpoint_plan)
         result["performance"] = {"scene_compile_sec": perf_counter() - started}
         return result
 
@@ -538,8 +541,14 @@ window.__timelines["main"] = tl;
     ):
         recipe.library.write(recipe_dir/name,data)
     recipe.save(recipe_dir, resolved)
+    from .checkpoint_plan import compile_metadata
     from .visual_qa import checkpoints
-    recipe.library.write(recipe_dir/"visual-checkpoints.json",checkpoints(spec,events,total_dur,cues[0]["de"] if cues else None))
+    markers = checkpoints(spec, events, total_dur, cues[0]["de"] if cues else None)
+    recipe.library.write(recipe_dir / "visual-checkpoints.json", markers)
+    checkpoint_plan = compile_metadata(
+        spec, events, total_dur, markers, render_profile=resolved["render_profile"], html=html_out,
+        locked=bool(locked_ids),
+    )
     return {
         "project_id": project_id,
         "edit_preset": resolved["edit_preset"],
@@ -557,4 +566,4 @@ window.__timelines["main"] = tl;
         "gsap_local": True,
         "warnings": _collect_asset_warnings(hf_dir, spec, bool(face_segments)),
         "studio_url": f"{settings.hf_studio_url.rstrip('/')}/#project/{project_id}",
-    }
+    }, checkpoint_plan

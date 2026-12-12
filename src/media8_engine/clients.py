@@ -33,21 +33,28 @@ def _producer_performance(perf: dict[str, Any]) -> dict[str, Any]:
     def numeric(source, keys):
         return {key: source[key] for key in keys if type(source.get(key)) in (int, float)}
 
-    chunks = [numeric(chunk, ("chunk", "wallMs", "frames", "avgMs"))
+    def stages(source):
+        return numeric(source.get("stages") or {}, _PRODUCER_TIMINGS)
+
+    def completed_events(source):
+        return [
+            {"stage": event["phase"], **numeric(event, ("durationMs", "wallMs", "elapsedMs", "chunk"))}
+            for event in source[:_PRODUCER_EVENT_LIMIT]
+            if isinstance(event, dict) and isinstance(event.get("phase"), str) and event["phase"] in _PRODUCER_EVENTS
+            and type(event.get("durationMs")) in (int, float)
+        ]
+
+    chunks = [{**numeric(chunk, ("chunk", "wallMs", "frames", "avgMs")),
+               "stages_ms": stages(chunk), "events": completed_events(chunk.get("events") or [])}
               for chunk in perf.get("chunks") or [] if isinstance(chunk, dict)]
     events = (perf.get("observability") or {}).get("events") or []
     return {
-        "stages_ms": numeric(perf.get("stages") or {}, _PRODUCER_TIMINGS),
+        "stages_ms": stages(perf),
         "capture_ms": numeric(perf, ("captureAvgMs", "captureSeekAvgMs", "totalElapsedMs", "totalFrames")),
         "chunks": chunks,
         "overlap_possible": ["capture_encode", "parallel_chunks"] if len(chunks) > 1 else ["capture_encode"],
         "events_scope": "first_chunk" if len(chunks) > 1 else "render",
-        "events": [
-            {"stage": event["phase"], **numeric(event, ("durationMs", "wallMs", "elapsedMs", "chunk"))}
-            for event in events[:_PRODUCER_EVENT_LIMIT]
-            if isinstance(event, dict) and isinstance(event.get("phase"), str) and event["phase"] in _PRODUCER_EVENTS
-            and type(event.get("durationMs")) in (int, float)
-        ],
+        "events": completed_events(events),
     }
 
 
@@ -508,6 +515,78 @@ async def render_project_via_hf(
         "performance": {"renderer": {**timings, **_producer_performance(completed_evt.get("perf") or {})}},
         "gpu": gpu,
     }
+
+
+class CheckpointCaptureError(RuntimeError):
+    """The renderer could not produce an eligible checkpoint artifact."""
+
+
+async def capture_checkpoints_via_hf(settings, scheduler, *, project_hf_dir, composition_hash, plan, render_profile):
+    from .gsap_asset import validate_render
+    from .job_queue import current_job
+
+    validate_render(project_hf_dir)
+    path = project_hf_dir.resolve().relative_to(settings.projects_dir.resolve()).as_posix()
+    base = f"{settings.hf_renderer_url.rstrip('/')}/checkpoints/{uuid.uuid4().hex}"
+    headers = _headers(bearer=settings.hf_renderer_token)
+    payload = {**plan, "projectDir": path, "composition_hash": composition_hash}
+    timeout = settings.scheduler_webgl_timeout_sec if render_profile == "webgl-heavy" else 300
+    async with scheduler.hold("media8-engine", "hf-renderer", "visual-checkpoints", render_profile=render_profile) as lease:
+        async with httpx.AsyncClient(headers=headers, timeout=timeout) as client:
+            started = time.perf_counter()
+            execution = current_job.get()
+            outgoing = asyncio.create_task(client.post(base, json=payload))
+            try:
+                while not outgoing.done():
+                    if execution is not None:
+                        execution.checkpoint()
+                    await asyncio.wait({outgoing}, timeout=0.2)
+                response = outgoing.result()
+                if response.status_code == 404:
+                    raise CheckpointCaptureError("renderer_checkpoint_route_unavailable")
+                if response.status_code >= 500:
+                    response.raise_for_status()
+                try:
+                    result = response.json()
+                except ValueError as exc:
+                    raise httpx.ProtocolError("Invalid checkpoint renderer response") from exc
+                if not isinstance(result, dict) or result.get("worker_exited") is not True:
+                    if response.is_success:
+                        raise httpx.ProtocolError("Checkpoint renderer did not confirm worker exit")
+                    raise CheckpointCaptureError("checkpoint_worker_unconfirmed")
+                if not response.is_success:
+                    raise CheckpointCaptureError("renderer_rejected_checkpoint_capture")
+            except (httpx.HTTPError, asyncio.CancelledError) as exc:
+                # Never release the lease just because the upload/response was lost.
+                # The renderer cancellation endpoint waits for the worker and cleanup.
+                async def drain():
+                    while True:
+                        try:
+                            request = await client.delete(base)
+                            if request.is_success and request.json().get("worker_exited") is True:
+                                return
+                        except (httpx.HTTPError, ValueError):
+                            pass
+                        await asyncio.sleep(1.0)
+                cleanup = asyncio.create_task(drain())
+                interrupted = isinstance(exc, asyncio.CancelledError)
+                while not cleanup.done():
+                    try:
+                        await asyncio.shield(cleanup)
+                    except asyncio.CancelledError:
+                        interrupted = True
+                cleanup.result()
+                outgoing.cancel()
+                await asyncio.gather(outgoing, return_exceptions=True)
+                if interrupted:
+                    raise asyncio.CancelledError from exc
+                raise CheckpointCaptureError("checkpoint_transport_failure") from exc
+            elapsed = time.perf_counter() - started
+    if result.get("composition_hash") != composition_hash:
+        raise CheckpointCaptureError("checkpoint_composition_hash_mismatch")
+    perf = result.get("performance", {})
+    perf.update(wait_sec=lease.wait_sec, http_sec=elapsed, worker_exited=True)
+    return result
 
 
 def _raise_downloader_error(resp: httpx.Response, raw_body: bytes | None = None) -> None:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -16,6 +17,7 @@ class Settings(BaseSettings):
     visual_qa_max_rounds: int = Field(default=2,ge=1,le=2)
     visual_qa_hook_url: str = ""
     visual_qa_hook_token: str = ""
+    visual_qa_capture_mode: Literal["full_draft", "direct_checkpoints"] = "direct_checkpoints"
 
     media8_use_nvenc: bool = True
     gpu_lock_default_ttl_sec: int = 1800

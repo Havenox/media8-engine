@@ -1,10 +1,14 @@
 """Evidências visuais e pareceres vinculados à revisão do projeto."""
 
 import asyncio
+import base64
 import hashlib
+import io
 import json
+from math import ceil
 import subprocess
 from pathlib import Path
+from time import perf_counter
 from typing import Literal
 from uuid import uuid4
 
@@ -216,16 +220,30 @@ async def preview(cfg, lock, root, clip, config, headers, key):
 
 
 def checkpoints(spec, events, duration, caption_time=None):
-    result = {"opening": 0.0, "ending": max(0, duration - 1 / events["fps"])}
+    fps = events["fps"]
+    last_frame = max(0, ceil(duration * fps - 1e-7) - 1)
+    result = {"opening": 0.0, "ending": last_frame / fps}
     if caption_time is not None:
+        # Sample inside the cue on the rendered CFR grid, past its start edge.
         result["caption"] = caption_time
+    has_three = any("threejs-scene-motion" in str(value) for value in spec.get("skills", []))
     for sc in spec.get("scenes", []):
+        source = str(sc.get("html", "")).lower()
+        middle = (sc["start"] + sc["end"]) / 2
         if sc.get("type") == "split_3_layer":
-            result.setdefault("split", (sc["start"] + sc["end"]) / 2)
+            result.setdefault("split", middle)
+        if "webglrenderer" in source or "threejs-scene-motion" in source or (has_three and sc.get("type") == "custom_html"):
+            result.setdefault("webgl-motion", middle)
+        if "broll" in sc.get("id", "") or "b-roll" in source:
+            result.setdefault("broll", middle)
+    for motion in spec.get("motion_instances", []):
+        if isinstance(motion.get("at"), (int, float)):
+            result.setdefault("motion", motion["at"] + 0.5)
     for item in events.get("bindings", []):
         if item["instance"].startswith("text-behind"):
-            result.setdefault("occlusion", item["start_frame"] / events["fps"])
-    return result
+            result.setdefault("occlusion", item["start_frame"] / fps)
+    return {label: min(last_frame, max(0, ceil(seconds * fps - 1e-7))) / fps
+            for label, seconds in result.items()}
 
 
 def contact_sheet(root, markers, capture, *, expected_hash=None):
@@ -305,32 +323,77 @@ async def gate(cfg, project_id, mode, expected_hash=None):
     return pending
 
 
-async def capture_composition(cfg, scheduler, project_id):
+async def capture_composition(cfg, scheduler, project_id, *, capture_mode=None):
     from tempfile import TemporaryDirectory
 
     from . import clients
+    from .job_queue import current_job
+    from .recipe import resolve_project
 
     root = project(cfg, project_id)
     markers = store.read(root / "recipe/visual-checkpoints.json")
     expected = revision(root)
     expected_hash = await asyncio.to_thread(composition_hash, root)
+    requested_mode = capture_mode or cfg.visual_qa_capture_mode
+    mode = "full_draft"
+    fallback = None
+    total_start = perf_counter()
     with TemporaryDirectory() as temp:
         mp4 = Path(temp) / "inspection.mp4"
-        from time import perf_counter
-
-        renderer = await clients.render_project_via_hf(
-            cfg,
-            scheduler,
-            project_hf_dir=root / "hf",
-            output_mp4=mp4,
-            quality="draft",
-            gpu=cfg.media8_use_nvenc,
-        )
+        renderer = {}
+        payloads = {}
+        plan = None
+        if requested_mode == "direct_checkpoints":
+            plan_path = root / "recipe/visual-checkpoint-plan.json"
+            try:
+                plan = store.read(plan_path)
+            except FileNotFoundError:
+                fallback = "legacy_checkpoint_plan_missing"
+            except (OSError, ValueError):
+                fallback = "invalid_checkpoint_plan"
+            if plan is not None:
+                if not isinstance(plan, dict) or not {"windows", "checkpoints", "total_frames"} <= plan.keys():
+                    fallback, plan = "invalid_checkpoint_plan", None
+                else:
+                    fallback = plan.get("ineligible_reason")
+                    if not fallback and plan.get("composition_hash") != expected_hash:
+                        fallback = "checkpoint_plan_composition_changed"
+            if plan and capture_mode is None and not fallback:
+                try:
+                    planned_frames = sum(window["end_frame"] - window["start_frame"] for window in plan["windows"])
+                    if planned_frames >= 0.75 * plan["total_frames"]:
+                        fallback = "checkpoint_windows_cover_timeline"
+                except (KeyError, TypeError):
+                    fallback, plan = "invalid_checkpoint_plan", None
+            if plan and not fallback:
+                resolved = resolve_project(cfg, project_id)
+                canvas = resolved["effective"]["canvas"]
+                try:
+                    if {p["label"]: p["seconds"] for p in plan["checkpoints"]} != markers or not cfg.media8_use_nvenc:
+                        raise clients.CheckpointCaptureError("checkpoint_plan_incompatible")
+                    result = await clients.capture_checkpoints_via_hf(
+                        cfg, scheduler, project_hf_dir=root / "hf", composition_hash=expected_hash,
+                        plan=plan, render_profile=resolved["render_profile"],
+                    )
+                    payloads = await asyncio.to_thread(_checkpoint_pngs, result, plan, canvas)
+                    mode = "direct_checkpoints"
+                    renderer = {"performance": {"renderer": result["performance"]}}
+                except (clients.CheckpointCaptureError, TypeError, ValueError, KeyError, OSError, SyntaxError) as exc:
+                    fallback = str(exc) if isinstance(exc, clients.CheckpointCaptureError) else "invalid_checkpoint_artifact"
+        if mode == "full_draft":
+            renderer = await clients.render_project_via_hf(
+                cfg, scheduler, project_hf_dir=root / "hf", output_mp4=mp4,
+                quality="draft", gpu=cfg.media8_use_nvenc,
+            )
 
         checkpoint_seconds = []
 
         def capture(seconds, dest):
             started = perf_counter()
+            if mode == "direct_checkpoints":
+                dest.write_bytes(payloads[dest.stem])
+                checkpoint_seconds.append(perf_counter() - started)
+                return
             subprocess.run(
                 [
                     "ffmpeg",
@@ -352,12 +415,40 @@ async def capture_composition(cfg, scheduler, project_id):
 
         if revision(root) != expected:
             raise ValueError("Receita mudou durante a captura")
+        execution = current_job.get()
+        if execution is not None:
+            execution.checkpoint()
         started = perf_counter()
         result = await asyncio.to_thread(contact_sheet, root, markers, capture, expected_hash=expected_hash)
         wall = perf_counter() - started
+        runtime = (renderer or {}).get("performance", {}).get("renderer", {})
+        total = plan["total_frames"] if plan else runtime.get("capture_ms", {}).get("totalFrames")
         result["performance"] = {
             **(renderer or {}).get("performance", {}),
+            "capture_mode": mode, "requested_mode": requested_mode, "fallback_reason": fallback,
+            "timeline_frames": total, "simulated_frames": runtime.get("simulated_frames", total),
+            "rasterized_frames": runtime.get("rasterized_frames", total),
+            "captured_frames": len(markers), "wall_sec": perf_counter() - total_start,
+            "preroll": plan["checkpoints"] if mode == "direct_checkpoints" else [],
             "checkpoints": {"each_sec": checkpoint_seconds, "extract_sec": sum(checkpoint_seconds),
                             "sheet_and_evidence_sec": max(0.0, wall - sum(checkpoint_seconds))},
         }
         return result
+
+
+def _checkpoint_pngs(result, plan, canvas):
+    expected = {row["label"]: row["frame"] for row in plan["checkpoints"]}
+    if len(result["frames"]) != len(expected):
+        raise ValueError("unexpected_checkpoint_count")
+    data = {}
+    for frame in result["frames"]:
+        label = frame["label"]
+        if label in data or expected[label] != frame["frame"] or len(frame["png"]) > 16_000_000:
+            raise ValueError("unexpected_checkpoint_frame")
+        encoded = base64.b64decode(frame["png"], validate=True)
+        with Image.open(io.BytesIO(encoded)) as image:
+            if image.format != "PNG" or image.size != (canvas["width"], canvas["height"]):
+                raise ValueError("unexpected_checkpoint_geometry")
+            image.verify()
+        data[label] = encoded
+    return data
