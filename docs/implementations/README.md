@@ -11,3 +11,4 @@
 - [Plano 011 · SemVer, atualização do cliente e aprovação de entrega](plano-011-semver-autoupdate-e-trava-aprovacao.md)
 - [Plano 012 · REA por estágio e otimização na RTX 5070](plano-012-rea-otimizacao-gpu-e-lote-por-estagio.md)
 - [Plano 013A · Observabilidade, OCR quente e WhisperX](plano-013a-observabilidade-ocr-quente-e-whisperx.md)
+- [Plano 013B · Checkpoints diretos e renderer](plano-013b-checkpoints-diretos-e-renderer.md)

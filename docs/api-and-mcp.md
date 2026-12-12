@@ -6,6 +6,8 @@ Catálogo conferido nas declarações de [REST](../src/media8_engine/api.py) e [
 
 A partir da engine 1.2.0, compilação, render, Visual QA, QA técnica e transcrição podem devolver `performance`. A captura visual aceita `async_job=true` e `batch_id`, persistindo o resultado no job. No renderer, `events_scope` identifica o primeiro chunk quando o produtor agrega trabalho em paralelo. O scheduler oferece `wait_sec` e, para janelas GPU encerradas, `drain`, que separa o tempo até o fim do arquivo ativo e o tempo até a saída do subprocesso. O resumo do lote de transcrição agrega os arquivos medidos. [Plano 013A](implementations/plano-013a-observabilidade-ocr-quente-e-whisperx.md)
 
+Na revisão do Plano 013B, `POST /v1/projects/{project_id}/visual-qa/capture` aceita `capture_mode=full_draft` ou `capture_mode=direct_checkpoints`. Se omitido, vale `VISUAL_QA_CAPTURE_MODE`. A evidência guarda o mesmo contrato de hash e aprovação. O resultado informa o modo executado, o motivo de fallback, frames totais e simulados, janelas de pre-roll e tempos. [Plano 013B](implementations/plano-013b-checkpoints-diretos-e-renderer.md)
+
 ## REST
 
 | Método | Caminho | Operação | Acesso |

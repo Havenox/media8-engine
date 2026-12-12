@@ -4,6 +4,8 @@ Investigação para decisão de implementação. A coleta usa a RTX 5070 do host
 
 Os itens **1, 2 e 4** da matriz entraram em produção no **Plano 013A**, com engine `1.2.0` e wrapper WhisperX `0.2.0`. O **Plano 013B** abrange os itens **3 e 5**. O histórico abaixo conserva as medições da investigação inicial. [Validação e implantação do Plano 013A](../implementations/plano-013a-observabilidade-ocr-quente-e-whisperx.md)
 
+Os itens **3 e 5** foram concluídos no **Plano 013B**. A engine `1.3.0` usa captura direta em composições elegíveis. No A2, o piloto mediu redução de 43,9% na captura fria e 21,8% na parede combinada até a entrega. A matriz manteve quatro workers para o delivery elegível. A extração amostrada do portão permaneceu em CPU. [Medições e decisão do Plano 013B](../implementations/plano-013b-checkpoints-diretos-e-renderer.md)
+
 ## Frente A · Caminho até a entrega
 
 1. `scene-compile` resolve a receita e os perfis, escreve o HTML, os eventos, os checkpoints e o hash da composição. Essa rota é síncrona e não adquire lease GPU. [Compilador](../../src/media8_engine/scene_builder.py)
