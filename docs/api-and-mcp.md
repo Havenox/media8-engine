@@ -8,7 +8,7 @@ A partir da engine 1.2.0, compilação, render, Visual QA, QA técnica e transcr
 
 Na revisão do Plano 013B, `POST /v1/projects/{project_id}/visual-qa/capture` aceita `capture_mode=full_draft` ou `capture_mode=direct_checkpoints`. Se omitido, vale `VISUAL_QA_CAPTURE_MODE`. A evidência guarda o mesmo contrato de hash e aprovação. O resultado informa o modo executado, o motivo de fallback, frames totais e simulados, janelas de pre-roll e tempos. [Plano 013B](implementations/plano-013b-checkpoints-diretos-e-renderer.md)
 
-Na candidata `1.4.0` do Plano 014, as rotas de tier e os comandos atuais aceitam projetos S3 v1 e v2. A resposta pode incluir `storage_format`, `generation_id` e `provenance`. `POST /v1/storage/gc?dry_run=true` exige `X-Admin-Key`. O modo padrão lista raízes e candidatos. Marcar com `dry_run=false` respeita a flag de exclusão física e a quarentena. [Plano 014](implementations/plano-014-storage-warm-fiel-e-cas.md)
+Desde a `1.4.0`, as rotas de tier e os comandos atuais aceitam projetos S3 v1 e v2. A resposta pode incluir `storage_format`, `generation_id` e `provenance`. `POST /v1/storage/gc?dry_run=true` exige `X-Admin-Key`. O modo padrão lista raízes e candidatos. Marcar com `dry_run=false` respeita a flag de exclusão física e a quarentena. [Plano 014](implementations/plano-014-storage-warm-fiel-e-cas.md)
 
 ## REST
 

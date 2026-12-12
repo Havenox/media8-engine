@@ -61,7 +61,7 @@ Engine candidata `1.4.0`, com versão mínima do cliente `1.0.0`. O RustFS desca
 | 3. Checksum e recuperação | RustFS devolveu `BadDigest` para SHA-256 incorreto em PUT simples e em uma parte multipart. O checksum multipart válido foi composto. A engine verificou o corpo por GET e recusou o manifesto sem commit. Depois de reiniciar a engine descartável, reutilizou a geração já commitada e restaurou o projeto. |
 | 4. GC e quarentena | Zero exclusões com a flag desabilitada, mesmo após a carência. Zero exclusões antes do prazo com a flag habilitada. Após simular 31 dias, excluiu um blob exclusivo, revivificou outro e restaurou integralmente o projeto que compartilhava o terceiro. |
 | 5. Travas de integridade | O `OSError` injetado e a alteração concorrente detiveram o arquivamento. Uma referência ao inbox de outro projeto provocou HTTP 409 no arquivamento e no purge. |
-| 6. Legado v1 | Fixture legado restaurado com proveniência e purgado no RustFS descartável. O leitor da candidata reconheceu 24 prefixos e os 1.679 objetos na listagem de produção capturada em leitura, todos com `hf/index.html`. |
+| 6. Legado v1 | Fixture legado restaurado com proveniência e purgado no RustFS descartável. Após o deploy, o endpoint de status reconheceu os 24 prefixos legados e os 1.679 objetos em leitura, todos com `hf/index.html`. |
 | 7. COLD v2 | Dois arquivos de mesmo nome e bytes diferentes reapareceram nos caminhos originais. Com `keep_renders_in_cold=false`, foram feitas zero leituras de blobs de render. Bundle COLD com Zstd 3. |
 
 A evidência da Prova 1 abrange a árvore visível no 9p, conforme a cobertura aprovada para produção.
@@ -74,12 +74,14 @@ A evidência da Prova 1 abrange a árvore visível no 9p, conforme a cobertura a
 | Biblioteca | 4.717 entradas de ref-profile e 35 de Brand-Kit, com as mesmas assinaturas de inventário. |
 | SQLite | 628 jobs, mesmos IDs e mesmo SHA-256 do dump lógico (`3d004e8e620c1616c54ca093fc208005838de6236f58921eb54169bcf571cf83`). `PRAGMA quick_check` retornou `ok`. |
 | S3 | WARM com 1.679 objetos e COLD vazio. Mesmas chaves, tamanhos e ETags nos dois buckets. |
-| Serviços | Mesmos 10 containers de produção, IDs, horários e contadores de reinício. Renderer Windows com o mesmo PID `79548`. `m8.py check` confirmou 6/6 satélites saudáveis. |
+| Serviços | Somente `media8-engine` foi recriado. Os outros nove containers mantiveram IDs, horários e contadores de reinício. Renderer Windows com o mesmo PID `79548` e horário de início. `m8.py check` 1.1.1 confirmou 6/6 satélites saudáveis com a engine 1.4.0. |
 
-A purga restringiu-se ao material descartável do Plano 014. O inventário do scratch antes da remoção registrou 861 arquivos, 168 diretórios e 5.137.683.909 bytes lógicos. A verificação final confirmou a ausência da pasta, dos containers, do volume, da rede e das imagens etiquetadas para os ensaios. As portas `19400` e `19480` deixaram de responder. A auditoria conferiu 291 destinos locais em 30 documentos, com zero caminhos quebrados.
+A purga restringiu-se ao material descartável do Plano 014. O inventário do scratch de ensaios antes da remoção registrou 861 arquivos, 168 diretórios e 5.137.683.909 bytes lógicos. A verificação confirmou a ausência da pasta, dos containers, do volume, da rede e das imagens etiquetadas para os ensaios. As portas `19400` e `19480` deixaram de responder. A auditoria final conferiu 292 destinos locais em 30 documentos, com zero caminhos quebrados.
 
 ## Comutação e reversão
 
-O Plano 014 reúne os commits `7b4146e`, `1e40897` e `4e9a62d` da branch `codex/plano-014-storage`. A janela de comutação prevê backup datado, tag `m8-media8-engine:rollback-pre-plano014`, atualização do `.env` e recriação exclusiva da engine na porta `8780`.
+O Plano 014 reúne os commits `7b4146e`, `1e40897` e `4e9a62d` da branch `codex/plano-014-storage`. A revisão publicada por fast-forward e implantada foi `de15c6d000af28a969e5b0d8576f33649cce6cd9`. A engine `1.4.0` subiu na porta `8780` em 12 de dezembro de 2026 às 12h50 BRT. O `pytest -v` no container, com storage e estado temporários, passou 141 testes em 18,31 s. A execução confirmou `WARM_CAS_GC_GRACE_DAYS=30` e `WARM_CAS_GC_PHYSICAL_DELETE_ENABLED=false` na configuração ativa.
+
+A janela registrou zero renders, chunks e jobs ativos, com scheduler livre. O backup verificado está em `C:\Users\Havenox\backups\media8\plano-014-20261212-124905`. Inclui `state`, `.env` e a revisão `a99f180`. A imagem anterior recebeu a tag `m8-media8-engine:rollback-pre-plano014` e aponta para `sha256:d0af0d9f3ac614d3e928c79a2b35e63f444508fca22c66d614f1b113be533a2a`.
 
 Quando liberada, a comutação deve confirmar ociosidade, capturar os inventários e o backup de `state` e `.env`, etiquetar a imagem atual e recriar somente `media8-engine` com `--no-deps`. Configure `WARM_CAS_GC_GRACE_DAYS=30` e `WARM_CAS_GC_PHYSICAL_DELETE_ENABLED=false`. Valide o health, o teste do cliente, o SQLite e a igualdade dos inventários. Durante a validação, mantenha o S3 em leitura. Se a engine falhar nesse ponto, pare somente a engine, restaure o `.env`, a revisão e a imagem guardadas e recrie com `--no-build --no-deps`. Após gravar gerações no formato novo, qualquer reversão precisa preservar catálogo, chave e leitura v2.
