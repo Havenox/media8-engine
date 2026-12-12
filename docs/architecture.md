@@ -24,6 +24,8 @@ O `ResourceScheduler` admite jobs por pools e orçamento de recursos. O registro
 
 O modo de checkpoints diretos do Plano 013B calcula janelas de frames na compilação e captura PNGs com o produtor HyperFrames. O lease cobre o subprocesso até a confirmação de saída. O registro de evidência confere novamente o hash da composição. O caminho `full_draft` continua disponível para composições com estado temporal que exige replay integral, planos legados e revisões cuja seleção automática retorna ao draft. [Plano 013B](implementations/plano-013b-checkpoints-diretos-e-renderer.md)
 
+Na candidata do Plano 014, o backend S3 publica gerações imutáveis com manifesto e marcador HMAC, conteúdo SHA-256 compartilhado e um bundle Zstd. O catálogo distingue snapshots ativos e retidos. A transição verifica o corpo remoto e revalida a origem antes de liberar HOT. Uma restauração publica HOT por rename e mantém a geração de rollback. [Plano 014](implementations/plano-014-storage-warm-fiel-e-cas.md)
+
 WhisperX e `media8-qa` usam um lease gerenciado por janela de trabalho. O lease cobre as inferências e todo o tempo em que o subprocesso mantém os modelos na RTX. A fila interrompe novos despachos da janela ao detectar outro serviço aguardando. Depois do trabalho ativo, a engine confirma a saída do processo CUDA antes de liberar o lease e reabre uma janela para os arquivos pendentes. O WhisperX confirma a saída pela API interna de sessão e a engine reconcilia um token persistido após reinício. O portão usa um subprocesso local e mantém em disco o cache de compilação do CUDA entre janelas. [Executor da janela](../src/media8_engine/resident_gpu.py) · [Plano 013A](implementations/plano-013a-observabilidade-ocr-quente-e-whisperx.md)
 
 

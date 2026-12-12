@@ -16,3 +16,4 @@
 | [Plano 012](implementations/plano-012-rea-otimizacao-gpu-e-lote-por-estagio.md) | Medições do REA e processamento por estágio |
 | [Plano 013A](implementations/plano-013a-observabilidade-ocr-quente-e-whisperx.md) | Telemetria, OCR quente e janelas do WhisperX |
 | [Plano 013B](implementations/plano-013b-checkpoints-diretos-e-renderer.md) | Piloto de checkpoints diretos, workers e extração de vídeo |
+| [Plano 014](implementations/plano-014-storage-warm-fiel-e-cas.md) | Storage WARM integral, CAS, restauração e coleta de blobs |
