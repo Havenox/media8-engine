@@ -135,10 +135,13 @@ class Catalog:
                     result.setdefault(row["snapshot_id"], set()).add(row["sha256"])
         return result
 
-    def known_lossless(self) -> set[str]:
+    def known_lossless(self, other_than_slug: str) -> set[str]:
         with self.connect() as c:
             if c is None:
                 return set()
             if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='snapshot_lossless'").fetchone():
                 return set()
-            return {r[0] for r in c.execute("SELECT DISTINCT sha256 FROM snapshot_lossless")}
+            query = """SELECT DISTINCT l.sha256 FROM snapshot_lossless l
+                       JOIN snapshots s USING(snapshot_id)
+                       WHERE s.slug <> ? AND s.state = 'committed'"""
+            return {row[0] for row in c.execute(query, (other_than_slug,))}

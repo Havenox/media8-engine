@@ -192,6 +192,25 @@ def test_lossless_digest_is_discovered_across_generations(tmp_path):
     assert blob_key(hashlib.sha256(sound).hexdigest()) in client.buckets[cfg.s3_bucket_warm]
 
 
+def test_rearchive_keeps_unchanged_single_lossless_files_in_bundle(tmp_path):
+    cfg, client = _make_settings(tmp_path), FakeS3Client()
+    root = plant(cfg, "edit", {
+        "inbox/unique.wav": b"W" * fmt.LIMIT,
+        "renders/final.mp4": b"V" * fmt.LIMIT,
+        "recipe/spec.json": b"{}",
+    })
+    first = archive(cfg, client, "edit")["integrity"]
+    assert first["new_blobs"] == 1
+    archive(cfg, client, "edit", "HOT")
+    (root / "recipe/spec.json").write_bytes(b'{"revision":2}')
+    (root / "renders/final.mp4").write_bytes(b"E" * fmt.LIMIT)
+    second = archive(cfg, client, "edit")["integrity"]
+    assert second["new_blobs"] == 1
+    assert second["new_objects"] == 4
+    wav_key = blob_key(hashlib.sha256(b"W" * fmt.LIMIT).hexdigest())
+    assert wav_key not in client.buckets[cfg.s3_bucket_warm]
+
+
 def test_drvfs_timestamp_precision_only_changes_mtime(tmp_path, monkeypatch):
     root = tmp_path / "files"
     root.mkdir()

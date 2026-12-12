@@ -222,7 +222,7 @@ class StorageV2:
         generation = uuid.uuid4().hex
         root = prefix(slug, generation, tier)
         bucket = self.bucket(tier)
-        known = (self._known_blobs() | self.catalog.known_lossless()) if tier == "WARM" else set()
+        known = (self._known_blobs() | self.catalog.known_lossless(slug)) if tier == "WARM" else set()
         entries = fmt.partition(complete, cold=tier == "COLD", known_blobs=known)
         archive_name = self.cold_archive_name(tier)
         archive = workspace / archive_name
