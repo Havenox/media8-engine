@@ -13,7 +13,7 @@ from media8_engine.scheduler import ResourceScheduler
 
 
 def test_two_series_reuse_67_episodes_and_extend_one_revision(tmp_path, monkeypatch):
-    cfg = Settings(m8_studio_data=tmp_path / "media", state_dir=tmp_path / "state")
+    cfg = Settings(m8_studio_data=tmp_path / "media", state_dir=tmp_path / "state", rea_series_staged=False)
     scheduler = ResourceScheduler(cfg.state_dir)
     cfg.m8_studio_data.mkdir()
     posts = {}
@@ -251,7 +251,7 @@ def test_cancel_against_atomic_ref_profile_publication(tmp_path, after_commit):
 def test_series_can_cancel_one_episode_without_cancelling_the_parent(tmp_path, monkeypatch):
     from media8_engine.job_queue import current_job
 
-    cfg = Settings(m8_studio_data=tmp_path / "studio", state_dir=tmp_path / "state")
+    cfg = Settings(m8_studio_data=tmp_path / "studio", state_dir=tmp_path / "state", rea_series_staged=False)
     scheduler = ResourceScheduler(cfg.state_dir)
     queue = EngineJobQueue(cfg.state_dir)
     root = ref_profiles.library_root(cfg)
