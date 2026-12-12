@@ -1,6 +1,6 @@
 # Plano 015 · Deduplicação HOT e Portaria de Mídia
 
-O Plano 015B.1 documenta os perfis de áudio por papel e a higiene de WAVs intermediários na engine 1.6.1. [Implementação do 015B.1](../implementations/plano-015b1-portaria-audio-flac-opus.md)
+O Plano 015B.1 está implantado na engine 1.6.1 com política de áudio `role_based` e higiene de WAVs intermediários. O cliente 1.3.1 foi publicado após a validação da engine. [Implementação do 015B.1](../implementations/plano-015b1-portaria-audio-flac-opus.md)
 
 Investigação registrada em 12 de dezembro de 2026, a partir da engine 1.4.1 (`909cce9`) e do cliente 1.1.2 (`c035060`).
 
