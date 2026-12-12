@@ -1,5 +1,7 @@
 # Plano 015 · Deduplicação HOT e Portaria de Mídia
 
+O Plano 015B.1 documenta os perfis de áudio por papel e a higiene de WAVs intermediários na engine 1.6.1. [Implementação do 015B.1](../implementations/plano-015b1-portaria-audio-flac-opus.md)
+
 Investigação registrada em 12 de dezembro de 2026, a partir da engine 1.4.1 (`909cce9`) e do cliente 1.1.2 (`c035060`).
 
 O **Plano 015B** está implantado com engine `1.6.0` e `bgremover 0.1.1`. O cliente `1.3.0` foi publicado após validar a engine. A Portaria roda em `active` com conversão Opus desativada pelo gate de alinhamento. O **Plano 015A** corresponde à engine `1.5.0` e ao cliente `1.2.0`. A ingestão de Drive pertence ao Plano 016 e o pool HOT do 015C está engavetado. [Implementação do 015A](../implementations/plano-015a-dedup-hot-e-preflight.md) · [Implementação do 015B](../implementations/plano-015b-portaria-de-midia.md)

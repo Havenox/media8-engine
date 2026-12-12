@@ -15,3 +15,4 @@
 - [Plano 014 · WARM fiel e CAS](plano-014-storage-warm-fiel-e-cas.md)
 - [Plano 015A · Deduplicação HOT e preflight](plano-015a-dedup-hot-e-preflight.md)
 - [Plano 015B · Portaria de Mídia](plano-015b-portaria-de-midia.md)
+- [Plano 015B.1 · Portaria de áudio FLAC e Opus](plano-015b1-portaria-audio-flac-opus.md)

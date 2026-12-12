@@ -32,6 +32,8 @@ Na produção, `SCHEDULER_VRAM_BUDGET_MB=9500` limita a admissão da RTX 5070 e 
 
 ## Ingestão de mídia e GPU primeiro
 
+A Portaria distingue trilhas e SFX em assets, onde usa Ogg Opus, de fontes analíticas, onde armazena PCM compatível em FLAC e preserva formatos já comprimidos. Os intermediários float das etapas de áudio usam scratch. Caches novos reutilizáveis de recorte e denoise usam FLAC, com leitura dos WAVs legados. [Plano 015B.1](implementations/plano-015b1-portaria-audio-flac-opus.md)
+
 O índice `recipe/media_identity.json` registra, por projeto e papel, SHA-256 e tamanho da fonte e da variante, o caminho publicado e seus aliases. O preflight só confirma reuso após reler o arquivo em HOT. A Portaria valida o hash do corpo e prepara a variante em staging no volume do projeto. A publicação readquire o fence de storage, revalida o destino e serializa a atualização do índice. O índice acompanha o WARM v2 na árvore e permite reuso pelo SHA original após o retorno a HOT. [Plano 015B](implementations/plano-015b-portaria-de-midia.md)
 
 O recorte base, os B-rolls e os cutouts usam `hf/assets/cut.mp4`, `hf/assets/stock/` e `hf/assets/cutouts/`. Os consumidores e as listagens aceitam a estrutura legada. O render publica a entrega por rename no volume de `renders/` após a validação. O Portão também publica nesse diretório e preserva o original durante a preparação do remux.

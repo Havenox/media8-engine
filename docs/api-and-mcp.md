@@ -103,6 +103,8 @@ Campos de cena como `bg_src`, `broll_src` e `cutout_src` são relativos a `hf/`.
 
 ### Download e normalização
 
+Com `MEDIA_PORTARIA_AUDIO_POLICY=role_based`, um asset de áudio pode receber extensão `.ogg` e MIME `audio/ogg`. Em `inbox` e `reference`, PCM compatível recebe `.flac` e MIME `audio/flac`. Mídia analítica já comprimida conserva o original. `GET /health` publica a política efetiva em `media_portaria.audio_policy`. [Plano 015B.1](implementations/plano-015b1-portaria-audio-flac-opus.md)
+
 `POST /v1/ingest-url`, seu alias `POST /v1/ingest/url` e `m8_ingest_url` usam a Portaria nos intents `save_inbox`, `save_reference` e `save_asset`. O JSON inclui os campos do recibo e os metadados do downloader em `media`. Use `normalize` para estes intents e `ref_resolution` para `save_reference`. A engine solicita a resolução de origem ao downloader, com encode desabilitado. `normalize=off` recusa uma variante que o satélite reporta como alterada. Para garantir identidade com uma mídia já em disco, use upload direto.
 
 `return` mantém o streaming binário e os headers `X-Media-*`. Use `max_resolution` e `normalize_mode` em `return` ou `rea_analyze`. A CLI `download-batch` mantém o perfil e o comportamento do Plano 009. [Política de ingestão](implementations/plano-009-gpu-first-download-fhd-paralelo.md)
