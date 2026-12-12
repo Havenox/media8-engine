@@ -2,6 +2,8 @@
 
 Investigação para decisão de implementação. A coleta usa a RTX 5070 do host com fixtures descartáveis, instância local-SSD da engine, renderer Windows paralelo e imagem instalada do WhisperX. Os serviços ativos, os projetos reais e o RustFS são observados por leitura. A autorização de render se aplica aos fixtures desta investigação.
 
+Os itens **1, 2 e 4** da matriz entraram em produção no **Plano 013A**, com engine `1.2.0` e wrapper WhisperX `0.2.0`. O **Plano 013B** abrange os itens **3 e 5**. O histórico abaixo conserva as medições da investigação inicial. [Validação e implantação do Plano 013A](../implementations/plano-013a-observabilidade-ocr-quente-e-whisperx.md)
+
 ## Frente A · Caminho até a entrega
 
 1. `scene-compile` resolve a receita e os perfis, escreve o HTML, os eventos, os checkpoints e o hash da composição. Essa rota é síncrona e não adquire lease GPU. [Compilador](../../src/media8_engine/scene_builder.py)
