@@ -1,0 +1,17 @@
+--- a/entrypoint.mjs
++++ b/entrypoint.mjs
+@@ -19,0 +20 @@
++import { installCheckpointRoutes } from "./checkpoint-routes.mjs";
+@@ -372,0 +374,3 @@
++      stages: d.perf?.stages,
++      events: d.perf?.observability?.events?.filter((item) => typeof item.durationMs === "number")
++        .map(({ phase, durationMs }) => ({ phase, durationMs })),
+@@ -416 +420,2 @@
+-  const chunkCount = shouldChunk ? Math.min(maxChunkProcesses, Math.max(2, Math.floor(estFrames / 90))) : 1;
++  const requestedChunks = [2, 4].includes(body.workers) ? body.workers : maxChunkProcesses;
++  const chunkCount = shouldChunk ? Math.min(requestedChunks, maxChunkProcesses, Math.max(2, Math.floor(estFrames / 90))) : 1;
+@@ -618,0 +624,2 @@
++installCheckpointRoutes(app, { isAuthorized, normalizeProjectDirField, resolveInsideDir, parseStaticHtmlMeta,
++                               projectsDir, rendersDir, renderQueue, chunkSlotPool });
+@@ -622,0 +630 @@
++    checkpointProtocol: 1,
