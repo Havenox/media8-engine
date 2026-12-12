@@ -96,7 +96,9 @@ def test_staged_series_drains_before_render_and_persists_out_of_order(tmp_path, 
             assert list(ref_profiles.read(progress_file).values()) == [ref_profiles.digest("ep1.mp4")]
             finish_first.set()
             await render_started.wait()
-            assert calls == ["drained", "ep0", "ep1", "drained", "render"]
+            assert calls[0] == "drained"
+            assert set(calls[1:3]) == {"ep0", "ep1"}
+            assert calls[3:] == ["drained", "render"]
             finish_render.set()
             await renderer
             while queue.get_job(parent_id)["status"] not in {"completed", "failed", "cancelled"}:

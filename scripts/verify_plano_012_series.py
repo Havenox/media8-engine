@@ -1,6 +1,7 @@
 """Verify a real staged series against an isolated engine and satellite."""
 
 import argparse
+import hashlib
 import json
 import os
 import time
@@ -56,7 +57,8 @@ def render_during_series(engine, rea, project, output_name, started, job_id):
         request(engine, "/v1/gpu-lock/release", {"lease_id": lease["lease_id"]})
 
 
-def await_series(engine, rea, job, *, renderer_project=None, renderer_output=None, cancel_after_render=False):
+def await_series(engine, rea, job, *, renderer_project=None, renderer_output=None, cancel_after_render=False,
+                 timeout_sec=840):
     job_id = job["job_id"]
     started = time.monotonic()
     concurrent = False
@@ -65,7 +67,7 @@ def await_series(engine, rea, job, *, renderer_project=None, renderer_output=Non
     render = None
     render_pool = ThreadPoolExecutor(max_workers=1) if renderer_project else None
     cancelled = False
-    while time.monotonic() - started < 840:
+    while time.monotonic() - started < timeout_sec:
         if not production_quiet():
             request(engine, f"/v1/jobs/{job_id}/cancel", {})
             raise RuntimeError("A produção recebeu trabalho durante o ensaio")
@@ -107,20 +109,21 @@ def await_series(engine, rea, job, *, renderer_project=None, renderer_output=Non
         "wall_sec": round(time.monotonic() - started, 2), "job": job_id, "status": state["status"],
         "concurrent": concurrent, "profile": (state["result"] or {}).get("ref_profile"),
         "observed_video_jobs": len(observed), "remaining_remote_jobs": service["jobs_count"],
+        "revision": (state["result"] or {}).get("revision"),
     }
     print(json.dumps(info), flush=True)
     return info, entries
 
 
-def run(engine, rea, videos, renderer_project=None, renderer_output=None, cancel_after_render=False):
-    series_id = "plano012-isolated"
+def run(engine, rea, videos, renderer_project=None, renderer_output=None, cancel_after_render=False,
+        timeout_sec=840, series_id="plano012-isolated"):
     job = request(engine, "/v1/ref-profiles/series", {
         "series_id": series_id,
         "episodes": [{"episode_id": f"ep-{idx}", "server_path": name} for idx, name in enumerate(videos, 1)],
     })
     info, entries = await_series(
         engine, rea, job, renderer_project=renderer_project, renderer_output=renderer_output,
-        cancel_after_render=cancel_after_render,
+        cancel_after_render=cancel_after_render, timeout_sec=timeout_sec,
     )
     assert info["concurrent"] and info["observed_video_jobs"] == len(videos), info
     if cancel_after_render:
@@ -128,7 +131,7 @@ def run(engine, rea, videos, renderer_project=None, renderer_output=None, cancel
         assert [item["status"] for item in entries] == ["completed"] * (len(entries) - 1) + ["cancelled"], entries
         assert not info["profile"], info
         retry = request(engine, "/v1/ref-profiles/series", {"series_id": series_id, "resume": True})
-        info, retried = await_series(engine, rea, retry)
+        info, retried = await_series(engine, rea, retry, timeout_sec=timeout_sec)
         assert info["observed_video_jobs"] == 1, info
         assert [item["evidence_path"] for item in entries[:-1]] == [item["evidence_path"] for item in retried[:-1]]
         entries = retried
@@ -136,6 +139,15 @@ def run(engine, rea, videos, renderer_project=None, renderer_output=None, cancel
         assert all(item["audio_job_id"] and item["video_job_id"] for item in entries), entries
     assert info["status"] == "completed" and info["profile"] and info["remaining_remote_jobs"] == 0, info
     assert all(item["evidence_path"] for item in entries), entries
+    profile = f"/v1/library/ref-profiles/{info['profile']}/{info['revision']}"
+    manifest = request(engine, profile + "/breakdown")
+    assert manifest["rea_coverage"] == f"{len(videos)}/{len(videos)}", manifest["rea_coverage"]
+    assert [item["episode_id"] for item in manifest["episodes"]] == [item["episode_id"] for item in entries]
+    for item in manifest["episodes"]:
+        url = engine + profile + f"/episodes/{item['episode_id']}/breakdown.json"
+        with urllib.request.urlopen(url, timeout=15) as response:
+            assert hashlib.sha256(response.read()).hexdigest() == item["breakdown_sha256"], item["episode_id"]
+    print(json.dumps({"verified_episode_breakdowns": len(videos), "revision": info["revision"]}), flush=True)
 
 
 if __name__ == "__main__":
@@ -145,6 +157,9 @@ if __name__ == "__main__":
     parser.add_argument("--renderer-project")
     parser.add_argument("--renderer-output")
     parser.add_argument("--cancel-after-render", action="store_true")
+    parser.add_argument("--timeout", type=int, default=840)
+    parser.add_argument("--series-id", default="plano012-isolated")
     parser.add_argument("videos", nargs="+")
     args = parser.parse_args()
-    run(args.engine, args.rea, args.videos, args.renderer_project, args.renderer_output, args.cancel_after_render)
+    run(args.engine, args.rea, args.videos, args.renderer_project, args.renderer_output, args.cancel_after_render,
+        args.timeout, args.series_id)
