@@ -16,3 +16,4 @@
 - [Plano 015A · Deduplicação HOT e preflight](plano-015a-dedup-hot-e-preflight.md)
 - [Plano 015B · Portaria de Mídia](plano-015b-portaria-de-midia.md)
 - [Plano 015B.1 · Portaria de áudio FLAC e Opus](plano-015b1-portaria-audio-flac-opus.md)
+- [Plano 016 · Ingestão nativa do Google Drive](plano-016-ingestao-google-drive.md)

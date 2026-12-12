@@ -109,6 +109,22 @@ Com `MEDIA_PORTARIA_AUDIO_POLICY=role_based`, um asset de áudio pode receber ex
 
 `return` mantém o streaming binário e os headers `X-Media-*`. Use `max_resolution` e `normalize_mode` em `return` ou `rea_analyze`. A CLI `download-batch` mantém o perfil e o comportamento do Plano 009. [Política de ingestão](implementations/plano-009-gpu-first-download-fhd-paralelo.md)
 
+### Google Drive público
+
+As rotas a seguir exigem um projeto HOT existente e usam a autenticação da engine. `GET /health` retorna apenas `google_drive.configured` para a integração.
+
+| REST | MCP | CLI |
+| --- | --- | --- |
+| `POST /v1/projects/{project_id}/drive/scan` | `m8_drive_scan(project_id, links?)` | `drive-scan <slug> [--link URL]` |
+| `GET /v1/projects/{project_id}/drive/sources` | `m8_drive_sources(project_id, scan_id?, cursor?, limit?)` | `drive-sources <slug> [--scan-id ID] [--cursor CURSOR]` |
+| `POST /v1/projects/{project_id}/drive/ingest` | `m8_drive_ingest(project_id, scan_id, items, request_id?, batch_id?)` | `drive-ingest <slug> --selection selecao.json` |
+
+No scan, envie `{"links":["URL"]}` ou `{}` para atualizar fontes vinculadas. O scan lê apenas metadados e retorna `scan_id`, `catalog_revision`, `complete`, `sources`, `nodes` e `next_cursor`. Cada nó inclui `drive_file_id`, `name`, `relative_path`, `mime_type`, `size_bytes`, `md5_checksum`, categoria sugerida e recibos anteriores. Siga `next_cursor` até o final. Cursores de uma revisão anterior retornam `drive_cursor_stale`.
+
+Envie `scan_id` e uma lista `items` com `drive_file_id`, `role` e `target_name` opcional. Papéis aceitos são `inbox`, `asset`, `reference`, `doc` e `recipe`. Mídia aceita `normalize=auto|off`, `reference` aceita `ref_resolution=720p|1080p` e `inbox` aceita `allow_sdr_master_transcode`. O servidor responde `202` com `job_id` e `status_url`. `request_id` opcional torna a submissão idempotente para o mesmo payload. Acompanhe `GET /v1/jobs/{job_id}` e cancele o lote com `POST /v1/jobs/{job_id}/cancel`. O recibo por item inclui `stored_path`, hashes, ação da Portaria e `downloaded_bytes`. Reenvie apenas os itens elegíveis que precisam de retry.
+
+Links de compartilhamento reconhecidos em `inspect` e nos intents `save_*` vinculados a projeto recebem `drive_scan_required` no fluxo legado. `drive_export_auth_required` identifica uma exportação Workspace que exige autorização. O catálogo continua disponível e o editor pode fazer upload do documento exportado. [Projeto e contrato](plans/016-ingestao-google-drive.md)
+
 ### Inspeção do scheduler e do catálogo
 
 `GET /v1/scheduler` expõe `vram_budget_mb`, `vram_reserved_mb`, `webgl_extra_vram_mb`, `webgl_extra_ram_mb`, `webgl_timeout_sec` e `render_hf_effective`. Em produção, `SCHEDULER_VRAM_BUDGET_MB=9500` e `SCHEDULER_WEBGL_EXTRA_VRAM_MB=1500`. Um lease `webgl-heavy` reserva 3.500 MB de VRAM, contra 2.000 MB em `dom-2d`. O campo `active[].vram_mb` reporta a reserva por lease. O scheduler aplica a mesma admissão ao renderer Windows nativo, com captura Chromium em hardware.
@@ -123,7 +139,7 @@ Os jobs expõem `waiting_resource`, `cancelling`, `wait_duration_sec`, `run_dura
 
 Conflitos de entrega usam `409` com `code`, `studio_url`, `composition_hash`, `revision` e `qa_pending`. Os códigos são `approval_required`, `approval_stale`, `autopilot_authorization_required`, `visual_qa_required` e `visual_qa_blocked`. Jobs que ficaram obsoletos na fila devolvem `approval_stale` no resultado. Em MCP, conflitos imediatos vêm no resultado da ferramenta com `status_code: 409`. [Plano 011](implementations/plano-011-semver-autoupdate-e-trava-aprovacao.md)
 
-## MCP · 38 tools
+## MCP · 41 tools
 
 Transporte Streamable HTTP em `/mcp/`. Configure o Bearer da engine no cliente quando a chave estiver habilitada. Um `?` após o argumento indica valor opcional.
 
@@ -160,6 +176,9 @@ Transporte Streamable HTTP em `/mcp/`. Configure o Bearer da engine no cliente q
 | `m8_brand_kits_list` | — | Lista os Brand Kits disponíveis em library/brand-kits/ com cores e herança. |
 | `m8_sfx_types_list` | — | Lista os 21 tipos de SFX suportados por plano_sfx e trilhas musicais disponíveis. |
 | `m8_ingest_url` | `url, intent?, project_id?, target_name?, subdir?, overwrite?, lang?, max_height?, prepare_broll?, max_resolution?, normalize_mode?, normalize?, ref_resolution?` | Inspeciona, analisa ou salva mídia no projeto. Use `stored_path` na receita. Para retorno binário use `m8 ingest-url --intent return` na CLI. |
+| `m8_drive_scan` | `project_id, links?` | Descobre a árvore do Drive e grava o catálogo. |
+| `m8_drive_sources` | `project_id, scan_id?, cursor?, limit?` | Lista fontes, nós e recibos anteriores. |
+| `m8_drive_ingest` | `project_id, scan_id, items, request_id?, batch_id?` | Enfileira os itens escolhidos e devolve o ticket. |
 | `m8_brand_kit_save` | `kit_id, name?, version?, identity_tokens?, editorial_defaults?, inherits?, colors?, fonts?, rules?, grade_preset?, editorial_directives?, avoid_rules?, reference_sources?, source_project?, reason?, overwrite?` | Cria e persiste um novo Brand Kit reutilizável em library/brand-kits/ com versionamento. |
 | `m8_brand_kit_evolve` | `kit_id, reason, identity_tokens?, editorial_defaults?, colors?, fonts?, rules?, add_editorial_directives?, add_avoid_rules?, source_project?` | Evolui incrementalmente um Brand Kit existente com preferências aprendidas, incrementando versão e changelog. |
 | `m8_project_feedback_log` | `project_id, note?, scope?, rule_patch?, add_editorial_directives?, add_avoid_rules?, apply_override?, promote_to_brand_kit?` | Registra ajuste da rodada em feedback_log.jsonl (aplicando override e/ou promovendo ao Brand Kit) ou consulta histórico quando note for omitido. |
