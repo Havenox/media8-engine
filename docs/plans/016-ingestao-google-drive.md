@@ -1,6 +1,6 @@
 # Plano 016 · Ingestão nativa do Google Drive
 
-**Plano aprovado · 12 de dezembro de 2026.** A investigação partiu da engine 1.6.1 (`b8f7f18`) e do cliente 1.3.1 (`c801b4e`). O plano importa itens selecionados de links do Drive para um projeto HOT por REST, MCP ou CLI. Workstation e Studio poderão consumir o mesmo catálogo e o mesmo progresso. [Implementação e resultados](../implementations/plano-016-ingestao-google-drive.md)
+**Implantado em 12 de dezembro de 2026.** A engine 1.7.0 (`53df8b4`) entrou em produção antes da publicação do cliente 1.4.0 (`9f68e90`). A investigação partiu da engine 1.6.1 (`b8f7f18`) e do cliente 1.3.1 (`c801b4e`). O plano importa itens selecionados de links do Drive para um projeto HOT por REST, MCP ou CLI. Workstation e Studio poderão consumir o mesmo catálogo e o mesmo progresso. [Implementação e resultados](../implementations/plano-016-ingestao-google-drive.md)
 
 ## Parecer e evidências
 
