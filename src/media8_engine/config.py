@@ -29,6 +29,13 @@ class Settings(BaseSettings):
     scheduler_max_heavy_streak: int = 5
     scheduler_hf_vram_mb: int = 2000
     scheduler_hf_ram_mb: int = 256
+    scheduler_rea_audio_vram_mb: int = 4500
+    scheduler_rea_audio_ram_mb: int = 3500
+    scheduler_rea_video_vram_mb: int = 5500
+    scheduler_rea_video_ram_mb: int = 6500
+    rea_series_wave_size: int = 4
+    rea_series_video_workers: int = 2
+    rea_series_staged: bool = False
     scheduler_webgl_extra_vram_mb: int = 1500
     scheduler_webgl_extra_ram_mb: int = 2048
     scheduler_webgl_timeout_sec: int = 3600
@@ -40,7 +47,7 @@ class Settings(BaseSettings):
     whisperx_api_key: str = ""
     rea_video_url: str = "http://host.docker.internal:8785"
     rea_video_api_key: str = ""
-    rea_analyzer_revision: str = "rea-video@0.1.0"
+    rea_analyzer_revision: str = "rea-video@0.2.0"
     rea_models_revision: str = "uvr-mdx-inst-hq3-yunet-2023mar"
     hf_studio_url: str = "http://localhost:3010"
     hf_renderer_url: str = "http://host.docker.internal:9847"

@@ -27,6 +27,8 @@ def test_two_series_reuse_67_episodes_and_extend_one_revision(tmp_path, monkeypa
 
     async def remote(request):
         path = request.url.path
+        if path == "/v1/admin/drain":
+            return httpx.Response(200, json={"drained": True})
         if request.method == "POST":
             server_path = json.loads(request.content)["server_path"]
             assert request.url.params["wait"] == "false"
@@ -147,6 +149,8 @@ def test_remote_cancel_retries_network_and_preserves_lease(tmp_path, monkeypatch
         async def remote(request):
             nonlocal attempts
             path = request.url.path
+            if path == "/v1/admin/drain":
+                return httpx.Response(200, json={"drained": True})
             if request.method == "DELETE":
                 assert allow_end.is_set()
                 return httpx.Response(200)
@@ -204,6 +208,8 @@ def test_cancel_against_atomic_ref_profile_publication(tmp_path, after_commit):
 
         async def remote(request):
             path = request.url.path
+            if path == "/v1/admin/drain":
+                return httpx.Response(200, json={"drained": True})
             if request.method == "POST":
                 return httpx.Response(202, json={"job_id": "race"})
             if path.endswith("/race") and request.method == "GET":
@@ -238,5 +244,53 @@ def test_cancel_against_atomic_ref_profile_publication(tmp_path, after_commit):
                     await asyncio.sleep(0.001)
         assert queue.get_job(ticket["job_id"])["status"] == ("completed" if after_commit else "cancelled")
         assert len(ref_profiles.catalog(ref_profiles.library_root(cfg))) == int(after_commit)
+
+    asyncio.run(run())
+
+
+def test_series_can_cancel_one_episode_without_cancelling_the_parent(tmp_path, monkeypatch):
+    from media8_engine.job_queue import current_job
+
+    cfg = Settings(m8_studio_data=tmp_path / "studio", state_dir=tmp_path / "state")
+    scheduler = ResourceScheduler(cfg.state_dir)
+    queue = EngineJobQueue(cfg.state_dir)
+    root = ref_profiles.library_root(cfg)
+    stored = root / ".episode-evidence" / "ref-test" / "r1"
+    stored.mkdir(parents=True)
+    (stored / "breakdown.json").write_text(
+        json.dumps({"shots": [{"start": 0, "end": 4}], "source": {"duration": 4}}), encoding="utf-8",
+    )
+
+    async def run():
+        running, finish = asyncio.Event(), asyncio.Event()
+
+        async def fake_episode(_cfg, _scheduler, _client, item, wanted):
+            if item.episode_id == "first":
+                running.set()
+                await finish.wait()
+            current_job.get().checkpoint()
+            return stored, {
+                "variant": {"sha256": "b" * 64}, "breakdown_sha256": "c" * 64, "options": wanted,
+            }
+
+        monkeypatch.setattr(rea_series, "_episode", fake_episode)
+        ticket = rea_series.enqueue(cfg, scheduler, queue, rea_series.SeriesRequest(
+            series_id="cancel-individual", allow_partial_publish=True, episodes=[
+                rea_series.Episode(episode_id="first", server_path="first.mp4"),
+                rea_series.Episode(episode_id="second", server_path="second.mp4"),
+            ],
+        ))
+        job_id = ticket["job_id"]
+        async with asyncio.timeout(5):
+            await running.wait()
+            assert queue.cancel_episode(job_id, "first")["status"] == "cancelling"
+            finish.set()
+            while queue.get_job(job_id)["status"] not in {"completed", "failed", "cancelled"}:
+                await asyncio.sleep(0.005)
+        assert queue.get_job(job_id)["status"] == "completed"
+        assert [row["status"] for row in queue.get_episodes(job_id)] == ["cancelled", "completed"]
+        assert queue.get_episodes(job_id)[1]["evidence_path"] == ".episode-evidence/ref-test/r1"
+        doc, = ref_profiles.catalog(root)
+        assert doc["coverage_status"] == "partial"
 
     asyncio.run(run())

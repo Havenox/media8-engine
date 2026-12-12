@@ -52,6 +52,9 @@ class Rea:
 
     async def request(self, req):
         url = req.url.path
+        if url == "/v1/admin/drain":
+            assert self.lock.active
+            return httpx.Response(200, json={"drained": True})
         if req.method == "POST":
             assert self.lock.active
             assert req.url.params["wait"] == "false"

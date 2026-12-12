@@ -39,6 +39,8 @@ def test_satellite_clients_cleanup_jobs_on_success_and_failure(tmp_path: Path, m
             if "/v1/transcribe-json" in url:
                 calls.append(("POST", url, None))
                 return httpx.Response(200, json={"job_id": "wx_1", "segments": []}, request=req)
+            if url.endswith("/v1/admin/drain"):
+                return httpx.Response(200, json={"drained": True}, request=req)
             if "/v1/decompose-json" in url:
                 calls.append(("POST", url, None))
                 return httpx.Response(200, json={"job_id": "rea_1", "status": "queued"}, request=req)

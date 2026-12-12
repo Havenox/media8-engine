@@ -8,6 +8,7 @@ import math
 import tempfile
 import uuid
 from collections import defaultdict
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from statistics import mean, median
@@ -20,7 +21,7 @@ from pydantic import BaseModel, Field, HttpUrl, model_validator
 from . import clients, ref_profiles as refs, transfer, url_ingest
 from .edit_presets import read, write
 from .editorial_schema import asset
-from .job_queue import current_job
+from .job_queue import EpisodeCancelled, current_episode, current_job
 
 
 class Episode(BaseModel):
@@ -100,7 +101,11 @@ def enqueue(cfg, scheduler, queue, req: SeriesRequest) -> dict:
         lambda: analyze(cfg, scheduler, req), project_id=None, operation="rea_series",
         batch_id=batch_id, requires_resource=True,
     )
-    selected = len(req.selected_episode_ids) if req.coverage == "sample" else len(req.episodes)
+    selected_ids = set(req.selected_episode_ids) if req.coverage == "sample" else {item.episode_id for item in req.episodes}
+    queue.init_episodes(ticket["job_id"], [
+        (item.episode_id, item.episode_id in selected_ids) for item in req.episodes
+    ])
+    selected = len(selected_ids)
     return {
         **ticket, "series_job_id": ticket["job_id"], "profile_id": identifier,
         "analyzed": 0, "total": len(req.episodes), "selected": selected,
@@ -108,14 +113,8 @@ def enqueue(cfg, scheduler, queue, req: SeriesRequest) -> dict:
     }
 
 
-async def _episode(cfg, scheduler, client, item: Episode, wanted):
-    root = refs.library_root(cfg)
-    headers = {"X-API-Key": cfg.rea_video_api_key}
-    if item.sha256:
-        cached = await asyncio.to_thread(refs.find_episode, root, item.sha256, wanted)
-        # SHA-only deliberately selects immutable evidence. A supplied path is verified below.
-        if cached and not (item.project_id or item.server_path or item.url):
-            return cached
+@asynccontextmanager
+async def episode_source(cfg, item: Episode):
     if item.url:
         url = str(item.url)
         publication = refs.publication(await clients.inspect_url_via_downloader(cfg, url=url), url)
@@ -130,19 +129,27 @@ async def _episode(cfg, scheduler, client, item: Episode, wanted):
                 await url_ingest._stream_to_temp_file(remote, path, metadata["sha256"])
             finally:
                 await stack.aclose()
-            return await refs.collect(
-                cfg, scheduler, client, headers, path, wanted, multipart=True, internal=True,
-                pub=publication, variant=metadata, expected_sha=item.sha256,
-            )
+            yield path, {"multipart": True, "pub": publication, "variant": metadata}
+        return
     if item.project_id or item.server_path:
         path = transfer.resolve_rea_target(
             cfg, server_path=item.server_path, project_id=item.project_id, rel_path=item.rel_path,
         )
-        return await refs.collect(
-            cfg, scheduler, client, headers, path, wanted, multipart=False, internal=True,
-            expected_sha=item.sha256,
-        )
+        yield path, {"multipart": False}
+        return
     raise FileNotFoundError("Sem evidência REA compatível para este SHA-256")
+
+
+async def _episode(cfg, scheduler, client, item: Episode, wanted):
+    root = refs.library_root(cfg)
+    if item.sha256 and not (item.project_id or item.server_path or item.url):
+        cached = await asyncio.to_thread(refs.find_episode, root, item.sha256, wanted)
+        if cached:
+            return cached
+    headers = {"X-API-Key": cfg.rea_video_api_key}
+    async with episode_source(cfg, item) as (path, options):
+        return await refs.collect(cfg, scheduler, client, headers, path, wanted, **options,
+                                  expected_sha=item.sha256, internal=True)
 
 
 def _transcript(cfg, root, episode: Episode) -> dict | None:
@@ -229,29 +236,65 @@ async def analyze(cfg, scheduler, req: SeriesRequest):
         write(parent / "series-request.json", req.model_dump(mode="json", exclude={"batch_id", "cached_only"}))
         progress_path = parent / "episode-progress.json"
         saved = read(progress_path) if progress_path.is_file() else {}
+        staged_mode = cfg.rea_series_staged and not req.cached_only
+        source_keys = {
+            item.episode_id: refs.digest(json.dumps(
+                item.model_dump(mode="json", exclude={"transcript", "transcript_rel_path"}), sort_keys=True,
+            ))
+            for item in req.episodes
+        }
+        staged_evidence = set()
+
+        def remember_episode(episode_id, fingerprint):
+            key = source_keys[episode_id]
+            if saved.get(key) != fingerprint:
+                saved[key] = fingerprint
+                write(progress_path, saved)
+            if job is not None and staged_mode and episode_id not in staged_evidence:
+                staged_evidence.add(episode_id)
+                job.record_progress({
+                    "analyzed": len(staged_evidence), "total": total, "selected": len(selected),
+                    "rea_coverage": f"{len(staged_evidence)}/{total}", "last_episode_id": episode_id,
+                })
+
         entries = []
         pattern_evidence = defaultdict(list)
         total = len(req.episodes)
         selected = set(req.selected_episode_ids) if req.coverage == "sample" else {
             episode.episode_id for episode in req.episodes
         }
+        staged = {}
+        if staged_mode:
+            from .rea_waves import collect_series
+
+            staged = await collect_series(
+                cfg, scheduler, client, parent, [item for item in req.episodes if item.episode_id in selected], wanted,
+                remember_episode=remember_episode,
+            )
         analyzed = 0
         for index, item in enumerate(req.episodes, start=1):
             if job is not None:
                 job.checkpoint()
             entry = {"episode_index": index, "episode_id": item.episode_id, "status": "not_selected"}
+            episode_context = current_episode.set(item.episode_id)
             try:
+                if job is not None:
+                    job.checkpoint()
+                    if item.episode_id in selected and item.episode_id not in staged:
+                        job.record_episode(status="running", stage="preparing")
                 entry["transcript"] = await asyncio.to_thread(_transcript, cfg, root, item)
                 if item.episode_id in selected:
-                    source_key = refs.digest(json.dumps(
-                        item.model_dump(mode="json", exclude={"transcript", "transcript_rel_path"}), sort_keys=True,
-                    ))
                     if req.cached_only:
-                        fingerprint = item.sha256 or saved.get(source_key)
+                        fingerprint = item.sha256 or saved.get(source_keys[item.episode_id])
                         match = fingerprint and await asyncio.to_thread(refs.find_episode, root, fingerprint, wanted)
                         if not match:
                             raise FileNotFoundError("Episódio ainda sem evidência REA compatível")
                         directory, doc = match
+                    elif item.episode_id in staged:
+                        result = staged[item.episode_id]
+                        if isinstance(result, BaseException):
+                            raise result
+                        directory, doc = result
                     else:
                         directory, doc = await _episode(cfg, scheduler, client, item, wanted)
                     entry.update(
@@ -260,19 +303,30 @@ async def analyze(cfg, scheduler, req: SeriesRequest):
                         evidence_path=directory.relative_to(root).as_posix(),
                     )
                     breakdown = await asyncio.to_thread(read, directory / "breakdown.json")
+                    if job is not None:
+                        job.checkpoint()
                     entry["metrics"], findings = _episode_metrics(index, entry, breakdown)
                     for kind, evidence in findings:
                         pattern_evidence[kind].append(evidence)
-                    saved[source_key] = entry["media_sha256"]
-                    write(progress_path, saved)
+                    remember_episode(item.episode_id, entry["media_sha256"])
                     analyzed += 1
+                    if job is not None:
+                        job.record_episode(status="completed", stage="completed", evidence_path=entry["evidence_path"])
+            except EpisodeCancelled:
+                entry = {"episode_index": index, "episode_id": item.episode_id, "status": "cancelled"}
+                job.record_episode(status="cancelled", stage="cancelled")
             except (httpx.HTTPError, ValueError, OSError, RuntimeError, HTTPException) as exc:
                 entry.update(status="failed", error=str(exc))
+                if job is not None:
+                    job.record_episode(status="failed", stage="failed", error=str(exc))
+            finally:
+                current_episode.reset(episode_context)
             entries.append(entry)
-            if job is not None:
+            if job is not None and (not staged_mode or index == total):
                 job.record_progress({
                     "analyzed": analyzed, "total": total, "selected": len(selected),
-                    "failed": sum(item["status"] == "failed" for item in entries), "rea_coverage": f"{analyzed}/{total}",
+                    "failed": sum(item["status"] == "failed" for item in entries),
+                    "cancelled": sum(item["status"] == "cancelled" for item in entries), "rea_coverage": f"{analyzed}/{total}",
                     "last_episode_id": item.episode_id,
                 })
         if job is not None:

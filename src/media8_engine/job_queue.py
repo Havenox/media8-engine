@@ -11,7 +11,7 @@ import threading
 import time
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -22,26 +22,50 @@ ACTIVE_STATES = ("queued", "waiting_resource", "running", "cancelling")
 TERMINAL_STATES = ("completed", "failed", "cancelled")
 
 
+class EpisodeCancelled(asyncio.CancelledError):
+    """An episode was cancelled while its parent series remains active."""
+
+
+current_episode: contextvars.ContextVar[str | None] = contextvars.ContextVar("m8_current_episode", default=None)
+
+
 @dataclass
 class JobExecution:
     queue: EngineJobQueue
     job_id: str
     cancel_requested: bool = False
     committed: bool = False
+    cancelled_episodes: set[str] = field(default_factory=set)
 
     def checkpoint(self) -> None:
         if self.cancel_requested and not self.committed:
             raise asyncio.CancelledError
+        if current_episode.get() in self.cancelled_episodes:
+            raise EpisodeCancelled
+
+    def cancellation_pending(self) -> bool:
+        return (self.cancel_requested and not self.committed) or current_episode.get() in self.cancelled_episodes
 
     def waiting(self) -> None:
         self.checkpoint()
         self.queue._transition(self.job_id, "waiting_resource")
+        self.record_episode(status="waiting_resource")
 
     def running(self) -> None:
         self.checkpoint()
         self.queue._transition(self.job_id, "running")
+        self.record_episode(status="running")
 
-    def record_remote_job(self, remote_job_id: str) -> None:
+    def record_episode(self, **values) -> None:
+        episode_id = current_episode.get()
+        if episode_id is not None:
+            self.queue.update_episode(self.job_id, episode_id, **values)
+
+    def record_remote_job(self, remote_job_id: str, phase: str = "video") -> None:
+        if phase == "audio":
+            self.record_episode(remote_job_id=remote_job_id, audio_job_id=remote_job_id)
+        else:
+            self.record_episode(remote_job_id=remote_job_id, video_job_id=remote_job_id)
         with self.queue._lock, self.queue._connect() as conn:
             conn.execute(
                 "UPDATE engine_jobs SET remote_job_id = ? WHERE job_id = ?",
@@ -63,6 +87,7 @@ def report_job_stage(stage: str) -> None:
     execution = current_job.get()
     if execution is not None and stage:
         execution.queue.update_stage(execution.job_id, stage)
+        execution.record_episode(stage=stage)
 
 
 class EngineJobQueue:
@@ -102,6 +127,20 @@ class EngineJobQueue:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS engine_job_episodes (
+                    job_id TEXT NOT NULL, episode_id TEXT NOT NULL, ordinal INTEGER NOT NULL,
+                    status TEXT NOT NULL, stage TEXT, remote_job_id TEXT, lease_id TEXT,
+                    evidence_path TEXT, error TEXT, updated_at REAL NOT NULL, cancel_requested_at REAL,
+                    PRIMARY KEY(job_id, episode_id)
+                )
+                """
+            )
+            episode_columns = {row["name"] for row in conn.execute("PRAGMA table_info(engine_job_episodes)")}
+            for column in ("audio_job_id", "video_job_id", "audio_lease_id", "video_lease_id"):
+                if column not in episode_columns:
+                    conn.execute(f"ALTER TABLE engine_job_episodes ADD COLUMN {column} TEXT")
             columns = {row["name"] for row in conn.execute("PRAGMA table_info(engine_jobs)")}
             for name, data_type in (
                 ("cancel_requested_at", "REAL"), ("cancelled_at", "REAL"),
@@ -127,11 +166,87 @@ class EngineJobQueue:
                 """,
                 (now, now, now, now, now),
             )
+            conn.execute(
+                """
+                UPDATE engine_job_episodes
+                   SET status = CASE WHEN cancel_requested_at IS NOT NULL THEN 'cancelled' ELSE 'failed' END,
+                       stage = 'engine_restart_orphaned', updated_at = ?
+                 WHERE status IN ('queued', 'running', 'waiting_resource', 'cancelling')
+                """,
+                (now,),
+            )
             cutoff = now - self.history_retention_sec
             conn.execute(
                 "DELETE FROM engine_jobs WHERE status IN ('completed','failed','cancelled') AND created_at < ?",
                 (cutoff,),
             )
+
+            conn.execute("DELETE FROM engine_job_episodes WHERE job_id NOT IN (SELECT job_id FROM engine_jobs)")
+
+    def init_episodes(self, job_id: str, manifest: list[tuple[str, bool]]) -> None:
+        with self._lock, self._connect() as conn:
+            conn.executemany(
+                "INSERT INTO engine_job_episodes(job_id, episode_id, ordinal, status, updated_at) VALUES (?, ?, ?, ?, ?)",
+                [(job_id, episode_id, index, "queued" if selected else "not_selected", time.time())
+                 for index, (episode_id, selected) in enumerate(manifest, 1)],
+            )
+
+    def get_episodes(self, job_id: str) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM engine_job_episodes WHERE job_id = ? ORDER BY ordinal", (job_id,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def update_episode(
+        self, job_id: str, episode_id: str, *, status=None, stage=None, remote_job_id=None,
+        lease_id=None, evidence_path=None, error=None,
+        audio_job_id=None, video_job_id=None, audio_lease_id=None, video_lease_id=None,
+    ) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE engine_job_episodes
+                   SET status = CASE WHEN status IN ('completed', 'cancelled') OR
+                                           cancel_requested_at IS NOT NULL AND ? != 'cancelled' THEN status
+                                     ELSE COALESCE(?, status) END,
+                       stage = COALESCE(?, stage), remote_job_id = COALESCE(?, remote_job_id),
+                       lease_id = COALESCE(?, lease_id), evidence_path = COALESCE(?, evidence_path),
+                       error = COALESCE(?, error), audio_job_id = COALESCE(?, audio_job_id),
+                       video_job_id = COALESCE(?, video_job_id), audio_lease_id = COALESCE(?, audio_lease_id),
+                       video_lease_id = COALESCE(?, video_lease_id), updated_at = ?
+                 WHERE job_id = ? AND episode_id = ?
+                """,
+                (status, status, stage, remote_job_id, lease_id, evidence_path, error,
+                 audio_job_id, video_job_id, audio_lease_id, video_lease_id, time.time(), job_id, episode_id),
+            )
+
+    def cancel_episode(self, job_id: str, episode_id: str) -> dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            parent = self.get_job(job_id)
+            if parent is None or parent["operation"] != "rea_series":
+                raise FileNotFoundError(f"Série não encontrada: {job_id}")
+            execution = self._executions.get(job_id)
+            if execution is not None and not execution.committed and parent["status"] not in TERMINAL_STATES:
+                row = conn.execute(
+                    """
+                    UPDATE engine_job_episodes
+                       SET status = CASE WHEN status = 'queued' THEN 'cancelled' ELSE 'cancelling' END,
+                           cancel_requested_at = ?, updated_at = ?
+                     WHERE job_id = ? AND episode_id = ? AND cancel_requested_at IS NULL
+                       AND status IN ('queued', 'waiting_resource', 'running')
+                    RETURNING episode_id
+                    """,
+                    (time.time(), time.time(), job_id, episode_id),
+                ).fetchone()
+                if row is not None:
+                    execution.cancelled_episodes.add(episode_id)
+            row = conn.execute(
+                "SELECT * FROM engine_job_episodes WHERE job_id = ? AND episode_id = ?", (job_id, episode_id),
+            ).fetchone()
+            if row is None:
+                raise FileNotFoundError(f"Episódio não encontrado: {episode_id}")
+            return dict(row)
 
     @staticmethod
     def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
@@ -181,6 +296,18 @@ class EngineJobQueue:
                 {"job_id": job_id, "status": status, "now": now, "error": error,
                  "result": json.dumps(result, ensure_ascii=False, default=str) if result is not None else None},
             )
+
+            if status in TERMINAL_STATES:
+                conn.execute(
+                    """
+                    UPDATE engine_job_episodes
+                       SET status = CASE WHEN ? = 'cancelled' OR cancel_requested_at IS NOT NULL
+                                         THEN 'cancelled' ELSE 'failed' END,
+                           stage = 'parent_finished', updated_at = ?
+                     WHERE job_id = ? AND status IN ('queued','waiting_resource','running','cancelling')
+                    """,
+                    (status, now, job_id),
+                )
 
     def submit_async(
         self,

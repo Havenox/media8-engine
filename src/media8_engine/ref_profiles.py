@@ -7,7 +7,7 @@ import re
 import shutil
 import uuid
 import sqlite3
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
@@ -17,7 +17,7 @@ import httpx
 from .edit_presets import read, write
 from .editorial_schema import asset, pointer
 from .job_queue import current_job
-from .rea_remote import track
+from .rea_remote import exclusive, track
 
 TRACKING = {"fbclid", "gclid", "igsh", "si"}
 COVERAGE = {"ocr", "stems", "packaging"}
@@ -421,6 +421,8 @@ async def collect(
     refresh=False,
     internal=False,
     expected_sha=None,
+    staged_lease=None,
+    prepared_audio_job_id=None,
 ):
     public_root = library_root(cfg)
     root = public_root / '.episode-evidence' if internal else public_root
@@ -485,14 +487,19 @@ async def collect(
                 if pending.is_file() and read(pending).get("_complete"):
                     job = read(pending)
                 else:
-                    async with gpu_lock.hold(
-                        owner="media8-engine", service="rea-video", operation="decompose:" + path.name,
-                    ):
+                    lease_scope = (nullcontext(staged_lease) if staged_lease is not None
+                                   else exclusive(gpu_lock, client, base, headers, "decompose:" + path.name))
+                    async with lease_scope:
+                        if execution is not None and staged_lease is not None:
+                            execution.record_episode(lease_id=staged_lease.lease_id)
                         if not attempt.is_file():
                             job_key = execution.job_id if execution else uuid.uuid4().hex
-                            write(attempt, {"key": digest(f"{job_key}:{key}")})
-                        idempotency_key = read(attempt)["key"]
+                            write(attempt, {"key": digest(f"{job_key}:{key}"), "staged": staged_lease is not None})
+                        remote_attempt = read(attempt)
+                        idempotency_key = remote_attempt["key"]
                         config = {k: v for k, v in wanted.items() if k not in {"models", "analyzer"}}
+                        if remote_attempt.get("staged"):
+                            config.update(staged=True, prepared_audio_job_id=prepared_audio_job_id)
 
                         async def submit():
                             params = {"wait": "false", "idempotency_key": idempotency_key}
@@ -525,7 +532,7 @@ async def collect(
                 pending.unlink(missing_ok=True)
                 attempt.unlink(missing_ok=True)
                 raise
-            if execution is not None and execution.cancel_requested:
+            if execution is not None and execution.cancellation_pending():
                 await cleanup(client, base, headers, pending)
                 shutil.rmtree(stage, ignore_errors=True)
                 execution.checkpoint()
@@ -608,7 +615,7 @@ async def collect(
             write(stage / "profile.json", doc)
             write(stage / "cleanup.json", {"job_id": job["job_id"]})
             final = parent / f"r{revision}"
-            if execution is not None and execution.cancel_requested:
+            if execution is not None and execution.cancellation_pending():
                 await cleanup(client, base, headers, pending)
                 shutil.rmtree(stage, ignore_errors=True)
                 execution.checkpoint()
@@ -633,7 +640,8 @@ def verified_revision(directory, document):
         if sha(manifest) != document["artifact_manifest_sha256"]:
             return False
         return all(
-            sha(asset(directory, item["path"])) == item["sha256"]
+            (path := asset(directory, item["path"])).stat().st_size == item["size"]
+            and sha(path) == item["sha256"]
             for item in read(manifest).values()
         )
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -663,16 +671,18 @@ async def reconcile_remote(cfg, gpu_lock):
         job = read(pending) if pending.is_file() else None
         if job and job.get("_complete"):
             continue
-        remote_id = job["job_id"] if job else digest("decompose:" + read(attempt)["key"])
+        attempt_data = read(attempt)
+        remote_id = job["job_id"] if job else digest("decompose:" + attempt_data["key"])
+        if not job and attempt_data.get("staged"):
+            remote_id = remote_id[:32]
         headers = {"X-API-Key": cfg.rea_video_api_key}
-        async with (
-            gpu_lock.hold("media8-engine", "rea-video", "reconcile:" + remote_id),
-            httpx.AsyncClient(timeout=10) as client,
-        ):
-            result = await track(
-                client, cfg.rea_video_url.rstrip("/"), headers, None, lambda _: None,
-                job={"job_id": remote_id}, reconcile=True,
-            )
+        base = cfg.rea_video_url.rstrip("/")
+        async with httpx.AsyncClient(timeout=10) as client:
+            async with exclusive(gpu_lock, client, base, headers, "reconcile:" + remote_id):
+                result = await track(
+                    client, base, headers, None, lambda _: None,
+                    job={"job_id": remote_id}, reconcile=True,
+                )
         if result.pop("remote_status") == "completed":
             write(pending, {**result, "_complete": True})
         else:

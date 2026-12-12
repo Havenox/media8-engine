@@ -100,6 +100,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         max_heavy_streak=cfg.scheduler_max_heavy_streak,
         hf_vram_mb=cfg.scheduler_hf_vram_mb,
         hf_ram_mb=cfg.scheduler_hf_ram_mb,
+        rea_audio_vram_mb=cfg.scheduler_rea_audio_vram_mb,
+        rea_audio_ram_mb=cfg.scheduler_rea_audio_ram_mb,
+        rea_video_vram_mb=cfg.scheduler_rea_video_vram_mb,
+        rea_video_ram_mb=cfg.scheduler_rea_video_ram_mb,
         webgl_extra_vram_mb=cfg.scheduler_webgl_extra_vram_mb,
         webgl_extra_ram_mb=cfg.scheduler_webgl_extra_ram_mb,
         webgl_timeout_sec=cfg.scheduler_webgl_timeout_sec,
@@ -116,7 +120,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        from media8_engine.rea_waves import reconcile_audio
+
         await ref_profiles.reconcile_remote(cfg, gpu_lock)
+        await reconcile_audio(cfg, gpu_lock)
         try:
             async with mcp_srv.session_manager.run():
                 yield
@@ -263,6 +270,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not rec:
             raise HTTPException(status_code=404, detail=f"Job não encontrado: {job_id}")
         return rec
+
+    @app.get("/v1/jobs/{job_id}/episodes", dependencies=[Depends(require_api_key)])
+    def list_job_episodes(job_id: str):
+        rec = job_queue.get_job(job_id)
+        if not rec or rec["operation"] != "rea_series":
+            raise HTTPException(status_code=404, detail=f"Série não encontrada: {job_id}")
+        return {"job_id": job_id, "episodes": job_queue.get_episodes(job_id)}
+
+    @app.post("/v1/jobs/{job_id}/episodes/{episode_id}/cancel", dependencies=[Depends(require_api_key)])
+    async def cancel_job_episode(job_id: str, episode_id: str):
+        try:
+            return job_queue.cancel_episode(job_id, episode_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.get("/v1/batches/{batch_id}", dependencies=[Depends(require_api_key)])
     def get_engine_batch(batch_id: str):

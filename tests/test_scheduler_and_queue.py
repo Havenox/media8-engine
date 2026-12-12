@@ -251,7 +251,8 @@ def test_cancel_58_waiters_keeps_other_batch_and_render(tmp_path: Path) -> None:
         )
         await asyncio.sleep(0)
         active = (await scheduler.status())["active"]
-        assert [lease["service"] for lease in active] == ["rea-video", "hf-renderer"]
+        assert [lease["service"] for lease in active] == ["rea-video"]
+        assert jobs.get_job(unrelated["job_id"])["status"] == "waiting_resource"
         assert jobs.get_batch_summary("first")["running"] == 1
         assert jobs.get_batch_summary("second")["waiting_resource"] == 58
         summary = jobs.cancel_batch("second")
@@ -264,15 +265,19 @@ def test_cancel_58_waiters_keeps_other_batch_and_render(tmp_path: Path) -> None:
 
         finish_first.set()
         for _ in range(100):
+            if jobs.get_job(unrelated["job_id"])["status"] == "running":
+                break
+            await asyncio.sleep(0.01)
+        assert admitted == ["first-0", "render"]
+        assert [lease["service"] for lease in (await scheduler.status())["active"]] == ["hf-renderer"]
+        finish_render.set()
+        for _ in range(100):
             if jobs.get_batch_summary("first")["done"]:
                 break
             await asyncio.sleep(0.01)
         assert jobs.get_batch_summary("first")["completed"] == 9
-        assert jobs.get_job(unrelated["job_id"])["status"] == "running"
         assert all(not operation.startswith("second") for operation in admitted)
         assert (await scheduler.status())["waiting"] == 0
-        finish_render.set()
-        await asyncio.sleep(0)
         assert jobs.get_job(unrelated["job_id"])["status"] == "completed"
 
     asyncio.run(run())

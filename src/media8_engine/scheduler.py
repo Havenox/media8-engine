@@ -18,7 +18,7 @@ from media8_engine.job_queue import JobExecution, current_job
 SERVICE_PROFILES: dict[str, tuple[str, int, int]] = {
     "background-remover": ("ai_heavy", 8000, 6500),
     "whisperx": ("ai_heavy", 4800, 4500),
-    "rea-video": ("ai_light_gpu", 1500, 1800),
+    "rea-video": ("ai_light_gpu", 5500, 6500),
     "media8-qa": ("ai_light_gpu", 1200, 1000),
     "hf-renderer": ("render_hf", 2000, 256),
     "media8-wave": ("nvenc_fast", 400, 400),
@@ -78,6 +78,10 @@ class ResourceScheduler(GpuLockManager):
         max_heavy_streak: int = 5,
         hf_vram_mb: int | None = None,
         hf_ram_mb: int | None = None,
+        rea_audio_vram_mb: int = 4500,
+        rea_audio_ram_mb: int = 3500,
+        rea_video_vram_mb: int = 5500,
+        rea_video_ram_mb: int = 6500,
         webgl_extra_vram_mb: int = 1500,
         webgl_extra_ram_mb: int = 2048,
         webgl_timeout_sec: int = 3600,
@@ -87,6 +91,10 @@ class ResourceScheduler(GpuLockManager):
         self.vram_budget_mb = int(vram_budget_mb)
         self.ram_budget_mb = int(ram_budget_mb)
         self._service_profiles: dict[str, tuple[str, int, int]] = dict(SERVICE_PROFILES)
+        if min(rea_audio_vram_mb, rea_audio_ram_mb, rea_video_vram_mb, rea_video_ram_mb) <= 0:
+            raise ValueError("Reservas do REA precisam ser positivas")
+        self._rea_audio_profile = ("ai_light_gpu", rea_audio_vram_mb, rea_audio_ram_mb)
+        self._service_profiles["rea-video"] = ("ai_light_gpu", rea_video_vram_mb, rea_video_ram_mb)
         if hf_vram_mb is not None or hf_ram_mb is not None:
             pool_hf, def_vram, def_ram = self._service_profiles["hf-renderer"]
             self._service_profiles["hf-renderer"] = (
@@ -157,10 +165,18 @@ class ResourceScheduler(GpuLockManager):
         self._history.insert(0, entry)
         del self._history[25:]
 
+    def rea_drain_requested(self) -> bool:
+        return any(waiter.service != "rea-video" and not waiter.cancelled for waiter in self._waiters)
+
     def _can_admit(self, w: _Waiter) -> bool:
         if w.execution is not None and w.execution.cancel_requested and not w.execution.committed:
             return False
-        if w.service == "rea-video" and any(lease.service == w.service for lease in self._active_leases.values()):
+        if w.service == "rea-video":
+            # REA owns an exclusive GPU window. Editing work queued during that window
+            # runs as soon as REA drains, ahead of subsequent episodes or waves.
+            if self._active_leases or self.rea_drain_requested():
+                return False
+        elif any(lease.service == "rea-video" for lease in self._active_leases.values()):
             return False
         pool_counts = Counter(l.pool for l in self._active_leases.values())
         if w.pool == "render_hf":
@@ -210,7 +226,10 @@ class ResourceScheduler(GpuLockManager):
         render_profile: str | None = None,
         managed: bool = False,
     ) -> ScheduledLease:  # type: ignore[override]
-        pool, vram_mb, ram_mb = self._profile_for(service)
+        if service == "rea-video" and operation.startswith("series-audio:"):
+            pool, vram_mb, ram_mb = self._rea_audio_profile
+        else:
+            pool, vram_mb, ram_mb = self._profile_for(service)
         ttl = int(ttl_sec or self.default_ttl_sec)
         if render_profile not in (None,"dom-2d","webgl-light","webgl-heavy") or (render_profile and pool != "render_hf"):
             raise ValueError("Perfil de render inválido")
