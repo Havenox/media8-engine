@@ -22,6 +22,8 @@ services:
       - M8_STUDIO_DATA=/data/m8studio
       - INGEST_TMP_DIR=/tmp/m8-ingest
       - MEDIA_PORTARIA_ENV_FILE=/run/media8-config/.env
+      - GOOGLE_DRIVE_ENV_FILE=/run/media8-config/.env
+      - HF_STUDIO_HEALTH_URL=${HF_STUDIO_HEALTH_URL:-http://host.docker.internal:3010}
       - SCHEDULER_VRAM_BUDGET_MB=${SCHEDULER_VRAM_BUDGET_MB:-10500}
       - SCHEDULER_WEBGL_EXTRA_VRAM_MB=${SCHEDULER_WEBGL_EXTRA_VRAM_MB:-1500}
     volumes:
