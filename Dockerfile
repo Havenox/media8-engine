@@ -48,7 +48,7 @@ RUN uv pip install --python /opt/venv/bin/python \
     "nvidia-nvjitlink-cu12>=12.4" \
     "numpy>=1.26,<3" \
     "opencv-python-headless>=4.10,<5" \
-    "Pillow>=10.0" \
+    "Pillow>=12.1.1,<14" \
     "PyYAML>=6.0" \
     "fastapi>=0.115.0" \
     "uvicorn[standard]>=0.32.0" \

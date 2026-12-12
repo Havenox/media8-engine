@@ -20,6 +20,7 @@ dependencies = [
   "jsonschema>=4.23,<5",
   "portalocker>=3.2,<4",
   "zstandard>=0.23,<1",
+  "Pillow>=12.1.1,<14",
 ]
 
 [project.optional-dependencies]
