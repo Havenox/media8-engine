@@ -258,13 +258,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/health")
     async def health():
-        portaria_mode, portaria_opus = media_portaria.policy(cfg)
+        portaria_mode, audio_policy = media_portaria.policy(cfg)
         return {
             "status": "ok",
             "version": __version__,
             "engine_version": ENGINE_VERSION,
             "min_client_version": MIN_CLIENT_VERSION,
-            "media_portaria": {"mode": portaria_mode, "audio_opus_enabled": portaria_opus},
+            "media_portaria": {"mode": portaria_mode, "audio_policy": audio_policy,
+                               "audio_opus_enabled": audio_policy in {"opus_all", "role_based"}},
             "gpu": inspect_gpu(),
             "capabilities": inspect_runtime_caps(),
             "gpu_lock": await gpu_lock.status(),

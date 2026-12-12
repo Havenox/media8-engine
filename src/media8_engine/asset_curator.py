@@ -18,7 +18,7 @@ from media8_engine.config import Settings
 
 VIDEO_EXT = {".mov", ".mp4", ".m4v", ".mkv", ".webm"}
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp"}
-AUDIO_EXT = {".wav", ".mp3", ".m4a", ".aac", ".flac"}
+AUDIO_EXT = {".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".aif", ".aiff", ".pcm", ".wma"}
 
 CUTOUT_PREFIXES = ("hf/", "assets/cutouts/", "cutouts/", "derived/cutouts/")
 BROLL_PREFIXES = ("hf/", "assets/stock/", "assets/brolls/", "derived/brolls/", "brolls/", "stock/")

@@ -26,7 +26,7 @@ FileScope = Literal["all", "inbox", "derived", "recipe", "hf", "renders"]
 _CHUNK_SIZE = 1 << 20  # 1 MiB
 _VIDEO_EXT = {".mov", ".mp4", ".m4v", ".mkv", ".webm", ".avi"}
 _IMAGE_EXT = media_portaria.IMAGE_EXTENSIONS | {".svg"}
-_AUDIO_EXT = {".wav", ".mp3", ".m4a", ".aac", ".flac", ".opus", ".ogg"}
+_AUDIO_EXT = media_portaria.AUDIO_EXTENSIONS
 
 
 def _validate_segment(seg: str, *, allow_empty: bool = False) -> str:
@@ -226,7 +226,7 @@ def _existing_digest(dest: Path, path: str, sha: str, overwrite: bool) -> str | 
 def _reuse(proj: Path, records: list[dict], path: str, role: str, sha: str, size: int,
            mode: str, normalize: media_portaria.Normalize, resolution: media_portaria.RefResolution,
            *, mute_asset: bool = False, allow_sdr_master_transcode: bool = False,
-           audio_opus_enabled: bool = False, overwrite: bool = False) -> dict | None:
+           audio_policy: media_portaria.AudioPolicy = "off", overwrite: bool = False) -> dict | None:
     def accepts(record):
         if normalize == "off" and record["action"] != "bypass":
             return False
@@ -238,13 +238,13 @@ def _reuse(proj: Path, records: list[dict], path: str, role: str, sha: str, size
             return False
         if mute_asset != record.get("mute_asset", False):
             return False
-        if normalize == "auto" and mode == "active":
+        if normalize == "auto" and mode in {"active", "observe"}:
             if record.get("allow_sdr_master_transcode", False) != allow_sdr_master_transcode:
                 return False
-            if record.get("profile") in {"audio", "audio_opus"} and (
-                record.get("audio_opus_enabled", False) != audio_opus_enabled
-            ):
-                return False
+            if record.get("profile") in {"audio", "audio_opus", "audio_flac"}:
+                previous = record.get("audio_policy", "opus_all" if record.get("audio_opus_enabled") else "off")
+                if previous != audio_policy:
+                    return False
         # Active uploads may reuse a validated active result, never a bypass or observation.
         # Pre-015B records remain valid for mode off.
         return mode != "active" or normalize == "off" or role == "recipe" or record.get("normalize_mode") == "active"
@@ -298,9 +298,9 @@ def preflight(settings: Settings, project_id: str, req: MediaPreflightRequest) -
     sha = req.sha256.lower()
     try:
         with _identity_lock(settings, proj):
-            mode, opus = media_portaria.policy(settings)
+            mode, audio_policy = media_portaria.policy(settings)
             record = _reuse(proj, media_identity.load(proj), rel, req.role, sha, req.size_bytes,
-                            mode, req.normalize, req.ref_resolution, audio_opus_enabled=opus,
+                            mode, req.normalize, req.ref_resolution, audio_policy=audio_policy,
                             allow_sdr_master_transcode=req.allow_sdr_master_transcode, overwrite=req.overwrite)
             if record:
                 return MediaReused(**_receipt(record, project_id, target, reused=True)).model_dump()
@@ -345,7 +345,7 @@ def _commit_upload(settings, proj, requested, dest, tmp, target, project_id, sha
                                                  "stored_sha256": existing})
             if not overwrite or existing is None:
                 record = _reuse(proj, records, requested_path, role, sha, total, mode, normalize, resolution,
-                                mute_asset=mute_asset, audio_opus_enabled=facts["audio_opus_enabled"],
+                                mute_asset=mute_asset, audio_policy=facts["audio_policy"],
                                 allow_sdr_master_transcode=facts["allow_sdr_master_transcode"], overwrite=overwrite)
                 if record:
                     return _receipt(record, project_id, target, reused=True)
@@ -423,10 +423,10 @@ async def _write_stream_atomic(
             raise HTTPException(400, detail=f"SHA-256 divergente: esperado {expected}, recebido {actual_sha}.")
 
         rel = dest.relative_to(proj).as_posix()
-        mode, opus = media_portaria.policy(settings)
+        mode, audio_policy = media_portaria.policy(settings)
         with mutation(settings, project_id), _identity_lock(settings, proj):
             record = _reuse(proj, media_identity.load(proj), rel, role, actual_sha, total, mode, normalize,
-                            ref_resolution, mute_asset=mute_asset, audio_opus_enabled=opus,
+                            ref_resolution, mute_asset=mute_asset, audio_policy=audio_policy,
                             allow_sdr_master_transcode=allow_sdr_master_transcode, overwrite=overwrite)
             if record:
                 return _receipt(record, project_id, target, reused=True)
@@ -438,6 +438,7 @@ async def _write_stream_atomic(
             settings, scheduler, tmp, role, normalize, ref_resolution,
             cpu_pool or asyncio.Semaphore(settings.media_portaria_cpu_slots), reserve_output=reserve,
             mute_asset=mute_asset, allow_sdr_master_transcode=allow_sdr_master_transcode,
+            policy_snapshot=(mode, audio_policy),
         )
         reserve(0)
         published = dest if output == tmp and not actual_suffix else dest.with_suffix(output.suffix)
@@ -600,9 +601,8 @@ def resolve_download_file(settings: Settings, project_id: str, rel_path: str, *,
                     break
     if not target.is_file():
         raise FileNotFoundError(f"Arquivo não encontrado: {rel_path}")
-    media_type = "audio/ogg" if target.suffix.lower() == ".opus" else (
-        mimetypes.guess_type(target.name)[0] or "application/octet-stream"
-    )
+    media_type = {".opus": "audio/ogg", ".ogg": "audio/ogg", ".flac": "audio/flac"}.get(target.suffix.lower())
+    media_type = media_type or mimetypes.guess_type(target.name)[0] or "application/octet-stream"
     return target, media_type
 
 

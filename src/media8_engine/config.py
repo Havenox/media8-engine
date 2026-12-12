@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     media8_use_nvenc: bool = True
     media_portaria_mode: Literal["active", "observe", "off"] = "off"
     media_portaria_audio_opus_enabled: bool = False
+    media_portaria_audio_policy: Literal["role_based", "opus_all", "off"] | None = None
     media_portaria_env_file: Path | None = None
     media_portaria_min_free_mb: int = Field(default=1024, ge=0)
     media_portaria_cpu_slots: int = Field(default=2, ge=1)

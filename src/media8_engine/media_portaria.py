@@ -19,11 +19,14 @@ from fastapi import HTTPException
 
 Normalize = Literal["auto", "off"]
 RefResolution = Literal["720p", "1080p"]
+AudioPolicy = Literal["role_based", "opus_all", "off"]
+AUDIO_EXTENSIONS = {".wav", ".aiff", ".aif", ".pcm", ".mp3", ".m4a", ".aac", ".flac", ".opus", ".ogg", ".wma"}
+RAW_PCM = ["-f", "s16le", "-sample_rate", "48000", "-ch_layout", "mono"]
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".tiff", ".tif", ".bmp", ".gif", ".webp", ".avif", ".ico"}
 VPX_DECODERS = {"vp8": "libvpx", "vp9": "libvpx-vp9"}
 COLOR_KEYS = ("color_primaries", "color_transfer", "color_space", "color_range", "pix_fmt")
 DEMUXERS = ("mov,matroska,webm,avi,mpeg,mpegts,flv,ogg,wav,mp3,aac,flac,aiff,asf,"
-            "mxf,rm,ac3,eac3,amr,ape,au,wv")
+            "mxf,rm,ac3,eac3,amr,ape,au,wv,s16le")
 
 
 class MediaError(Exception):
@@ -45,20 +48,27 @@ class Plan:
     audio: bool = False
     source_start: float = 0
     audio_start: float | None = None
+    pcm_check_codec: str = "pcm_s32le"
+    audio_streams: int = 0
 
 
-def policy(settings) -> tuple[str, bool]:
+def policy(settings) -> tuple[str, AudioPolicy]:
     mode, opus = settings.media_portaria_mode, settings.media_portaria_audio_opus_enabled
+    audio_policy = settings.media_portaria_audio_policy
     if settings.media_portaria_env_file is not None:
         try:
             with settings.media_portaria_env_file.open(encoding="utf-8-sig") as env:
                 values = dotenv_values(stream=env, interpolate=False)
         except OSError:
-            return "off", False
+            return "off", "off"
         mode = values.get("MEDIA_PORTARIA_MODE", mode)
         opus_value = values.get("MEDIA_PORTARIA_AUDIO_OPUS_ENABLED", str(opus))
         opus = str(opus_value).lower() in {"true", "1", "yes", "on"}
-    return mode if mode in {"active", "observe", "off"} else "off", opus
+        audio_policy = values.get("MEDIA_PORTARIA_AUDIO_POLICY", audio_policy)
+    if audio_policy is None:
+        audio_policy = "opus_all" if opus else "off"
+    return (mode if mode in {"active", "observe", "off"} else "off",
+            audio_policy if audio_policy in {"role_based", "opus_all", "off"} else "off")
 
 
 async def _run(*args: str, timeout: float = 7200) -> tuple[bytes, str]:
@@ -81,7 +91,7 @@ async def _run(*args: str, timeout: float = 7200) -> tuple[bytes, str]:
 async def probe(path: Path) -> dict:
     raw, _ = await _run(
         "ffprobe", "-v", "error", "-protocol_whitelist", "file", "-format_whitelist", DEMUXERS,
-        "-show_streams", "-show_format",
+        *(RAW_PCM if path.suffix.lower() == ".pcm" else []), "-show_streams", "-show_format",
         "-of", "json", str(path), timeout=45,
     )
     return json.loads(raw)
@@ -227,7 +237,39 @@ def _seconds(value) -> float:
     return float(value) if value not in (None, "N/A") else 0.0
 
 
-async def _plan(source: Path, role: str, resolution: RefResolution, opus: bool,
+def _audio_plan(source: Path, role: str, container: dict, audio: list[dict], policy: AudioPolicy) -> Plan:
+    if policy == "off":
+        return Plan("audio")
+    suffix = source.suffix.lower()
+    formats = container.get("format_name", "").split(",")
+    decoder = RAW_PCM if suffix == ".pcm" else []
+    duration = _seconds(container.get("duration"))
+    if policy == "opus_all" or role == "asset":
+        opus = all(s["codec_name"] == "opus" and s.get("sample_rate") == "48000" for s in audio)
+        compliant = suffix == ".opus" if policy == "opus_all" else suffix in {".ogg", ".opus"} and "ogg" in formats
+        if opus and compliant:
+            return Plan("audio_opus")
+        return Plan("audio_opus", "transcode", ".opus" if policy == "opus_all" else ".ogg",
+                    ["-map", "0:a", "-c:a", "libopus", "-ar", "48000", "-f", "ogg", *[
+                        option for i, stream in enumerate(audio)
+                        for option in (f"-b:a:{i}", "96k" if stream["channels"] == 1 else "128k",
+                                       f"-mapping_family:a:{i}", "1" if stream["channels"] > 2 else "0")
+                    ]], decoder=decoder, duration=duration, audio=True, audio_streams=len(audio))
+    if all(s["codec_name"].startswith("pcm_") for s in audio):
+        if len(audio) != 1 or audio[0]["channels"] > 8:
+            return Plan("audio", master_preserved=True)
+        stream = audio[0]
+        check = "pcm_f64le" if stream["codec_name"].startswith("pcm_f") else "pcm_s32le"
+        if stream.get("sample_rate") != "48000" and check == "pcm_s32le":
+            check = "pcm_s24le"
+        return Plan("audio_flac", "transcode", ".flac",
+                    ["-map", "0:a", "-c:a", "flac", "-compression_level", "6", "-ar", "48000",
+                     "-sample_fmt", "s32", "-bits_per_raw_sample", "24"],
+                    decoder=decoder, duration=duration, audio=True, pcm_check_codec=check, audio_streams=1)
+    return Plan("audio")
+
+
+async def _plan(source: Path, role: str, resolution: RefResolution, audio_policy: AudioPolicy,
                 allow_sdr_master_transcode: bool = False) -> Plan:
     if source.suffix.lower() == ".svg":
         return Plan("svg")
@@ -237,8 +279,8 @@ async def _plan(source: Path, role: str, resolution: RefResolution, opus: bool,
     try:
         metadata = await probe(source)
     except MediaError:
-        if not source.suffix or source.suffix.lower() in IMAGE_EXTENSIONS | {
-            ".mov", ".mp4", ".m4v", ".webm", ".mkv", ".avi", ".wav", ".opus", ".mp3", ".flac",
+        if not source.suffix or source.suffix.lower() in IMAGE_EXTENSIONS | AUDIO_EXTENSIONS | {
+            ".mov", ".mp4", ".m4v", ".webm", ".mkv", ".avi",
         }:
             raise
         return Plan(role)
@@ -247,16 +289,7 @@ async def _plan(source: Path, role: str, resolution: RefResolution, opus: bool,
                   and not s.get("disposition", {}).get("attached_pic")), None)
     audio = [s for s in metadata["streams"] if s["codec_type"] == "audio"]
     if video is None:
-        if not audio or not opus:
-            return Plan("audio" if audio else role)
-        compliant = source.suffix.lower() == ".opus" and all(
-            a["codec_name"] == "opus" and a.get("sample_rate") == "48000" for a in audio
-        )
-        if compliant:
-            return Plan("audio_opus")
-        return Plan("audio_opus", "transcode", ".opus", ["-map", "0:a:0", "-c:a", "libopus", "-ar", "48000",
-                    "-b:a", "96k" if audio[0].get("channels") == 1 else "128k"],
-                    duration=_seconds(container.get("duration")), audio=True)
+        return _audio_plan(source, role, container, audio, audio_policy) if audio else Plan(role)
 
     codec = video["codec_name"]
     width, height = video["width"], video["height"]
@@ -352,28 +385,42 @@ async def _validate_output(output: Path, plan: Plan) -> None:
     expected_video = {".mp4": "h264", ".webm": "vp9"}.get(plan.suffix)
     if expected_video and (not video or video["codec_name"] != expected_video):
         raise MediaError("Codec de vídeo de saída divergente.")
-    if plan.suffix == ".opus" and (not audio or audio["codec_name"] != "opus" or audio.get("sample_rate") != "48000"):
-        raise MediaError("Saída Opus inválida.")
+    expected_audio = {".ogg": "opus", ".opus": "opus", ".flac": "flac"}.get(plan.suffix)
+    if expected_audio:
+        tracks = [s for s in info["streams"] if s["codec_type"] == "audio"]
+        if len(tracks) != plan.audio_streams or any(
+            s["codec_name"] != expected_audio or s.get("sample_rate") != "48000" for s in tracks
+        ):
+            raise MediaError(f"Saída {expected_audio} inválida.")
     if plan.has_alpha and not await _real_alpha(output, vp_decoder(video or {})):
         raise MediaError("A saída perdeu a transparência.")
     await _run("ffmpeg", "-v", "error", "-xerror", *_input(output, vp_decoder(video or {})),
                "-map", "0:v?", "-map", "0:a?", "-f", "null", "-")
 
 
+async def _pcm_hash(path: Path, decoder: list[str], codec: str) -> bytes:
+    data, _ = await _run("ffmpeg", "-v", "error", "-xerror", *_input(path, decoder),
+                         "-map", "0:a", "-ar", "48000", "-c:a", codec,
+                         "-f", "streamhash", "-hash", "sha256", "-")
+    return data
+
+
 async def normalize_media(settings, scheduler, source: Path, role: str, normalize: Normalize,
                           resolution: RefResolution, cpu_pool, *, reserve_output,
-                          mute_asset: bool = False, allow_sdr_master_transcode: bool = False) -> tuple[Path, dict]:
-    mode, opus = policy(settings)
+                          mute_asset: bool = False, allow_sdr_master_transcode: bool = False,
+                          policy_snapshot: tuple[str, AudioPolicy] | None = None) -> tuple[Path, dict]:
+    mode, audio_policy = policy_snapshot or policy(settings)
     normalize_mode = "off" if normalize == "off" else mode
     facts = {"profile": role, "normalize_mode": normalize_mode, "ref_resolution": resolution,
              "encoder_used": None, "gpu_fallback_reason": None, "color_profile": {},
-             "has_alpha": None, "master_preserved": False, "audio_opus_enabled": opus,
+             "has_alpha": None, "master_preserved": False, "audio_policy": audio_policy,
+             "audio_opus_enabled": audio_policy == "opus_all",
              "allow_sdr_master_transcode": allow_sdr_master_transcode}
     if normalize_mode == "off" or role == "recipe":
         return source, {**facts, "action": "bypass" if normalize_mode == "off" else "pass_through"}
     try:
         async with cpu_pool:
-            plan = await _plan(source, role, resolution, opus, allow_sdr_master_transcode)
+            plan = await _plan(source, role, resolution, audio_policy, allow_sdr_master_transcode)
         facts.update(profile=plan.profile, color_profile=plan.color_profile, has_alpha=plan.has_alpha,
                      master_preserved=plan.master_preserved)
         if mute_asset and plan.audio and not plan.master_preserved and plan.profile in {"asset", "alpha"}:
@@ -426,10 +473,15 @@ async def normalize_media(settings, scheduler, source: Path, role: str, normaliz
             async with cpu_pool if plan.action == "transcode" else nullcontext():
                 await _run(*command, str(output))
             facts["encoder_used"] = "copy" if plan.action == "remux" else (
-                "libvpx-vp9" if plan.suffix == ".webm" else "libopus"
+                {".webm": "libvpx-vp9", ".flac": "flac"}.get(plan.suffix, "libopus")
             )
         async with cpu_pool:
             await _validate_output(output, plan)
+            if plan.suffix == ".flac" and (
+                await _pcm_hash(source, plan.decoder, plan.pcm_check_codec)
+                != await _pcm_hash(output, [], plan.pcm_check_codec)
+            ):
+                return source, {**facts, "action": "pass_through", "master_preserved": True, "encoder_used": None}
         return output, facts
     except (MediaError, OSError, TimeoutError, ValueError, Image.DecompressionBombError, ImageCms.PyCMSError) as exc:
         raise HTTPException(422, f"Portaria de Mídia: {exc}") from exc
