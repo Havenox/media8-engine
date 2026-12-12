@@ -29,8 +29,12 @@ def fence(state_dir: Path, name: str, *, shared: bool = False):
 
 @contextmanager
 def mutation(settings, slug: str | None):
-    if slug is None or settings.storage_backend.strip().lower() != "s3":
+    if slug is None:
         yield
+        return
+    if settings.storage_backend.strip().lower() != "s3":
+        with fence(settings.state_dir, "project:" + slug.casefold(), shared=True):
+            yield
         return
     with fence(settings.state_dir, "dependencies", shared=True):
         with fence(settings.state_dir, "project:" + slug.casefold(), shared=True):

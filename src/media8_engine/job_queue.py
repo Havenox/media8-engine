@@ -48,12 +48,14 @@ class JobExecution:
 
     def waiting(self) -> None:
         self.checkpoint()
-        self.queue._transition(self.job_id, "waiting_resource")
+        if report_parent_resource_state.get():
+            self.queue._transition(self.job_id, "waiting_resource")
         self.record_episode(status="waiting_resource")
 
     def running(self) -> None:
         self.checkpoint()
-        self.queue._transition(self.job_id, "running")
+        if report_parent_resource_state.get():
+            self.queue._transition(self.job_id, "running")
         self.record_episode(status="running")
 
     def record_episode(self, **values) -> None:
@@ -90,6 +92,7 @@ class JobExecution:
 
 
 current_job: contextvars.ContextVar[JobExecution | None] = contextvars.ContextVar("m8_current_job", default=None)
+report_parent_resource_state = contextvars.ContextVar("m8_parent_resource_state", default=True)
 
 
 def report_job_stage(stage: str) -> None:

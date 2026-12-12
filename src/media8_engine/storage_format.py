@@ -314,6 +314,8 @@ def dependencies(root: Path, entries, *, slug=None) -> dict:
     references = re.compile(r"(?:^|[/\s'\"])(?:projects/|\.{2}/)([a-zA-Z0-9_][a-zA-Z0-9_.-]*)/inbox(?=/|[\s'\"]|$)", re.I)
     for entry in entries:
         path = entry["path"]
+        if path == "recipe/source_links.json" or path.startswith(("recipe/docs/", "recipe/imports/")):
+            continue
         if entry["type"] != "file" or Path(path).suffix.lower() not in DOC:
             continue
         content = (root / path).read_bytes().decode("utf-8", errors="replace")

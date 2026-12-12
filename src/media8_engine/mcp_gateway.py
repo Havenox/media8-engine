@@ -20,12 +20,15 @@ from media8_engine.gpu_lock import GpuLockManager, inspect_gpu, inspect_runtime_
 from media8_engine.job_queue import EngineJobQueue
 from media8_engine.schemas import IngestUrlRequest
 from media8_engine.storage_guard import guarded_work, mutation
+from media8_engine.drive_api import guide_legacy
+from media8_engine.drive_ingest import DriveIngestion, IngestRequest, ScanRequest, Selection
 
 
 def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: EngineJobQueue | None = None,
-                      *, run_qa=None, run_transcription=None, portaria_cpu=None) -> MCPServer:
+                      *, run_qa=None, run_transcription=None, portaria_cpu=None, drive=None) -> MCPServer:
     qa_runner = run_qa
     mcp = MCPServer("media8-engine")
+    drive = drive or DriveIngestion(settings, job_queue, gpu_lock, portaria_cpu)
 
     def project_tool(fn):
         params = signature(fn)
@@ -424,6 +427,7 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         ref_resolution: Literal["720p", "1080p"] = "720p",
     ) -> str:
         """Inspeciona vídeo ou salva mídia via Portaria conforme intent. Use stored_path na receita. normalize='off' preserva os bytes recebidos. ref_resolution controla o perfil save_reference. Para retorno binário use m8 ingest-url --intent return."""
+        guide_legacy(url, intent, project_id)
         if intent == "return":
             raise ValueError("intent='return' devolve MP4 binário por streaming; use CLI `m8 ingest-url --intent return --out arquivo.mp4` ou POST /v1/ingest-url.")
         req = IngestUrlRequest(
@@ -447,6 +451,25 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         else:
             res = await url_ingest.handle_ingest_url(settings, gpu_lock, req, cpu_pool=portaria_cpu)
         return json.dumps(res, ensure_ascii=False, indent=2)
+
+    @mcp.tool()
+    async def m8_drive_scan(project_id: str, links: list[str] | None = None) -> dict:
+        """Descobre metadados do Drive sem baixar mídia. Omita links para reescanear fontes vinculadas."""
+        return await drive.scan(project_id, ScanRequest(links=links))
+
+    @mcp.tool()
+    def m8_drive_sources(project_id: str, scan_id: str | None = None,
+                         cursor: str | None = None, limit: int = 100) -> dict:
+        """Lista fontes, itens da árvore e recibos. Siga next_cursor para ler a página seguinte."""
+        return drive.sources(project_id, scan_id, cursor, limit)
+
+    @mcp.tool()
+    async def m8_drive_ingest(project_id: str, scan_id: str, items: list[Selection],
+                              request_id: str | None = None, batch_id: str | None = None) -> dict:
+        """Ingere apenas os drive_file_id selecionados. Consulte m8_job_status e use o stored_path."""
+        return await drive.ingest(project_id, IngestRequest(
+            scan_id=scan_id, items=items, request_id=request_id, batch_id=batch_id,
+        ))
 
     @mcp.tool()
     def m8_brand_kit_save(

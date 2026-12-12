@@ -70,6 +70,7 @@ def _target_root(proj: Path, target: str) -> Path:
         "inbox": proj / "inbox",
         "references": proj / "inbox" / "references",
         "recipe": proj / "recipe",
+        "doc": proj / "recipe" / "docs",
         "hf_assets": proj / "hf" / "assets",
     }
     if target not in mapping:
@@ -125,7 +126,7 @@ class MediaPreflightRequest(BaseModel):
 
 class UploadReceipt(BaseModel):
     project_id: str
-    target: UploadTarget
+    target: UploadTarget | Literal["doc"]
     rel_path: str
     size_bytes: int
     sha256: str
@@ -176,15 +177,21 @@ def _destination(proj: Path, target: str, subdir: str, filename: str | None) -> 
 
 
 def _role(proj: Path, path: Path, target: str) -> str:
+    if target == "doc":
+        return "doc"
     if target == "inbox" and path.relative_to(proj).as_posix().casefold().startswith("inbox/references/"):
         return "reference"
     return next(role for role, folder in _ROLE_TARGET.items() if folder == target)
 
 
 def _identity_lock(settings: Settings, project: Path):
+    return _named_lock(settings, "media:" + str(project).casefold())
+
+
+def _named_lock(settings: Settings, key: str):
     locks = settings.state_dir / "storage-locks"
     locks.mkdir(parents=True, exist_ok=True)
-    name = hashlib.sha256(("media:" + str(project).casefold()).encode()).hexdigest()
+    name = hashlib.sha256(key.encode()).hexdigest()
     return portalocker.Lock(locks / (name + ".lock"), mode="ab", timeout=120)
 
 
@@ -323,7 +330,7 @@ def preflight(settings: Settings, project_id: str, req: MediaPreflightRequest) -
 
 
 def _commit_upload(settings, proj, requested, dest, tmp, target, project_id, sha, total, overwrite, origin,
-                   facts, stored_sha, stored_size, normalize, resolution, mute_asset, reserve, provenance):
+                   facts, stored_sha, stored_size, normalize, resolution, mute_asset, reserve, provenance, publication=None):
     path = dest.relative_to(proj).as_posix()
     requested_path = requested.relative_to(proj).as_posix()
     role = _role(proj, requested, target)
@@ -334,6 +341,10 @@ def _commit_upload(settings, proj, requested, dest, tmp, target, project_id, sha
                 raise HTTPException(409, detail="Projeto saiu do tier HOT durante o upload.")
             if _resolve_strict(proj, dest) != dest or _resolve_strict(proj, requested) != requested:
                 raise HTTPException(409, detail="Destino mudou durante o upload.")
+            if publication:
+                publication.checkpoint()
+                publication.validate()
+                publication.validate_target(dest)
             records = media_identity.load(proj)
             registered = next((r for r in records if r["stored_path"] == path), None)
             same_source = registered is not None and registered["original_sha256"] == sha
@@ -348,7 +359,10 @@ def _commit_upload(settings, proj, requested, dest, tmp, target, project_id, sha
                                 mute_asset=mute_asset, audio_policy=facts["audio_policy"],
                                 allow_sdr_master_transcode=facts["allow_sdr_master_transcode"], overwrite=overwrite)
                 if record:
-                    return _receipt(record, project_id, target, reused=True)
+                    receipt = _receipt(record, project_id, target, reused=True)
+                    if publication:
+                        publication.finish(receipt)
+                    return receipt
             record = media_identity.commit(
                 records, path, role, sha, total, origin, **facts, stored_sha256=stored_sha,
                 stored_size=stored_size, original_name=requested.name, mute_asset=mute_asset,
@@ -356,6 +370,10 @@ def _commit_upload(settings, proj, requested, dest, tmp, target, project_id, sha
             )
             media_identity.add_alias(record, requested_path)
             dest.parent.mkdir(parents=True, exist_ok=True)
+            receipt = _receipt(record, project_id, target, reused=existing == stored_sha,
+                               overwritten=existing is not None and existing != stored_sha)
+            if publication:
+                publication.prepare(record, receipt)
             backup = tmp.with_name("previous")
             replace = existing != stored_sha
             if replace and existing is not None:
@@ -372,8 +390,9 @@ def _commit_upload(settings, proj, requested, dest, tmp, target, project_id, sha
                 elif replace:
                     dest.unlink()
                 raise
-            return _receipt(record, project_id, target, reused=existing == stored_sha,
-                            overwritten=existing is not None and replace)
+            if publication:
+                publication.finish(receipt)
+            return receipt
     except portalocker.exceptions.LockException as exc:
         raise StorageConflict("Índice de mídia ocupado. Tente novamente.") from exc
 
@@ -422,37 +441,61 @@ async def _write_stream_atomic(
         if expected and actual_sha != expected:
             raise HTTPException(400, detail=f"SHA-256 divergente: esperado {expected}, recebido {actual_sha}.")
 
-        rel = dest.relative_to(proj).as_posix()
-        mode, audio_policy = media_portaria.policy(settings)
-        with mutation(settings, project_id), _identity_lock(settings, proj):
-            record = _reuse(proj, media_identity.load(proj), rel, role, actual_sha, total, mode, normalize,
-                            ref_resolution, mute_asset=mute_asset, audio_policy=audio_policy,
-                            allow_sdr_master_transcode=allow_sdr_master_transcode, overwrite=overwrite)
-            if record:
-                return _receipt(record, project_id, target, reused=True)
-
-        actual_suffix = await media_portaria.container_suffix(tmp) if origin == "url_ingest" else None
-        if actual_suffix and actual_suffix != tmp.suffix:
-            tmp = tmp.rename(tmp.with_suffix(actual_suffix))
-        output, facts = await media_portaria.normalize_media(
-            settings, scheduler, tmp, role, normalize, ref_resolution,
-            cpu_pool or asyncio.Semaphore(settings.media_portaria_cpu_slots), reserve_output=reserve,
-            mute_asset=mute_asset, allow_sdr_master_transcode=allow_sdr_master_transcode,
-            policy_snapshot=(mode, audio_policy),
+        return await finalize_staged_upload(
+            settings=settings, proj=proj, dest=dest, target=target, project_id=project_id, tmp=tmp,
+            actual_sha=actual_sha, total=total, overwrite=overwrite, origin=origin, normalize=normalize,
+            ref_resolution=ref_resolution, scheduler=scheduler, cpu_pool=cpu_pool, mute_asset=mute_asset,
+            provenance=provenance, allow_sdr_master_transcode=allow_sdr_master_transcode, reserve=reserve,
         )
-        reserve(0)
-        published = dest if output == tmp and not actual_suffix else dest.with_suffix(output.suffix)
-        stored_sha = actual_sha if output == tmp else await asyncio.to_thread(media_identity.sha256_file, output)
-        stored_size = output.stat().st_size
-        commit = asyncio.create_task(asyncio.to_thread(
-            _commit_upload, settings, proj, dest, published, output, target, project_id, actual_sha, total,
-            overwrite, origin, facts, stored_sha, stored_size, normalize, ref_resolution, mute_asset, reserve, provenance,
-        ))
-        try:
-            return await asyncio.shield(commit)
-        except asyncio.CancelledError:
-            await asyncio.shield(commit)
-            raise
+
+
+async def finalize_staged_upload(*, settings, proj, dest, target, project_id, tmp, actual_sha, total,
+                                 overwrite, origin, normalize, ref_resolution, scheduler, cpu_pool,
+                                 mute_asset, provenance, allow_sdr_master_transcode, reserve, publication=None,
+                                 policy_snapshot=None):
+    """Normalize and publish an already verified source on the project volume."""
+    role = _role(proj, dest, target)
+    rel = dest.relative_to(proj).as_posix()
+    mode, audio_policy = policy_snapshot or media_portaria.policy(settings)
+    with mutation(settings, project_id), _identity_lock(settings, proj):
+        if publication:
+            publication.checkpoint()
+            publication.validate()
+        record = _reuse(proj, media_identity.load(proj), rel, role, actual_sha, total, mode, normalize,
+                        ref_resolution, mute_asset=mute_asset, audio_policy=audio_policy,
+                        allow_sdr_master_transcode=allow_sdr_master_transcode, overwrite=overwrite)
+        if record:
+            receipt = _receipt(record, project_id, target, reused=True)
+            if publication:
+                publication.finish(receipt)
+            return receipt
+
+    actual_suffix = await media_portaria.container_suffix(tmp) if origin in {"url_ingest", "google_drive"} and role not in {"doc", "recipe"} else None
+    if actual_suffix and actual_suffix != tmp.suffix:
+        tmp = tmp.rename(tmp.with_suffix(actual_suffix))
+    if publication and role not in {"doc", "recipe"}:
+        publication.phase("normalizing")
+    output, facts = await media_portaria.normalize_media(
+        settings, scheduler, tmp, role, normalize, ref_resolution,
+        cpu_pool or asyncio.Semaphore(settings.media_portaria_cpu_slots), reserve_output=reserve,
+        mute_asset=mute_asset, allow_sdr_master_transcode=allow_sdr_master_transcode,
+        policy_snapshot=(mode, audio_policy),
+    )
+    reserve(0)
+    published = dest if output == tmp and not actual_suffix else dest.with_suffix(output.suffix)
+    stored_sha = actual_sha if output == tmp else await asyncio.to_thread(media_identity.sha256_file, output)
+    stored_size = output.stat().st_size
+    if publication:
+        publication.phase("publishing")
+    commit = asyncio.create_task(asyncio.to_thread(
+        _commit_upload, settings, proj, dest, published, output, target, project_id, actual_sha, total,
+        overwrite, origin, facts, stored_sha, stored_size, normalize, ref_resolution, mute_asset, reserve, provenance, publication,
+    ))
+    try:
+        return await asyncio.shield(commit)
+    except asyncio.CancelledError:
+        await asyncio.shield(commit)
+        raise
 
 
 async def stream_upload_multipart(

@@ -4,7 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -63,6 +63,7 @@ class Settings(BaseSettings):
     rea_analyzer_revision: str = "rea-video@0.2.0"
     rea_models_revision: str = "uvr-mdx-inst-hq3-yunet-2023mar"
     hf_studio_url: str = "http://localhost:3010"
+    hf_studio_health_url: str | None = None
     hf_renderer_url: str = "http://host.docker.internal:9847"
     hf_renderer_token: str = ""
     downloader_url: str = "http://m8-media-downloader:8790"
@@ -74,6 +75,9 @@ class Settings(BaseSettings):
     state_dir: Path = Path("/data/state")
     vendor_helpers_dir: Path = Path("/app/vendor_helpers")
     ingest_tmp_dir: Path = Path("/tmp/m8-ingest")
+    google_drive_api_key: SecretStr = SecretStr("")
+    google_drive_env_file: Path | None = None
+    google_drive_page_size: int = Field(default=100, ge=1, le=100)
 
     # Storage Tiering backend agnóstico ("local-ssd" ou "s3": RustFS / AWS S3 / R2 / B2)
     storage_backend: str = "local-ssd"

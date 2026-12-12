@@ -617,16 +617,22 @@ def transition_tier(
     keep_renders_in_cold: bool = True,
     s3_client: Any | None = None,
 ) -> dict[str, Any]:
+    from .drive_catalog import recover_for_transition
+
     if target_tier not in ("HOT", "WARM", "COLD"):
         raise ValueError("Tier inválido")
     if not _is_s3_backend(settings):
-        return _transition_legacy(settings, project_id, target_tier, keep_renders_in_cold=keep_renders_in_cold)
+        _project_paths(settings, project_id)
+        with fence(settings.state_dir, "project:" + project_id.casefold()):
+            recover_for_transition(settings, project_id)
+            return _transition_legacy(settings, project_id, target_tier, keep_renders_in_cold=keep_renders_in_cold)
     paths = _project_paths(settings, project_id)
     if project_id.casefold() == "v2":
         raise ValueError("Slug reservado para o namespace de storage v2")
     client = s3_client or _create_s3_client(settings)
     storage = StorageV2(settings, client)
     with fence(settings.state_dir, "project:" + project_id.casefold()), fence(settings.state_dir, "cas"):
+        recover_for_transition(settings, project_id)
         storage.recover_workspaces()
         storage.reconcile(project_id)
         before = project_storage_status(settings, project_id, s3_client=client)
@@ -781,11 +787,16 @@ def _purge_legacy(
 
 
 def purge_total(settings: Settings, project_id: str, *, confirm: bool, confirm_slug: str, s3_client=None):
+    from .drive_catalog import forget_project
+
     if not confirm or confirm_slug != project_id:
         raise PermissionError("PURGE_TOTAL exige confirm=True e confirm_slug exatamente igual ao project_id")
     _project_paths(settings, project_id)
     if not _is_s3_backend(settings):
-        return _purge_legacy(settings, project_id, confirm=confirm, confirm_slug=confirm_slug)
+        with fence(settings.state_dir, "project:" + project_id.casefold()):
+            result = _purge_legacy(settings, project_id, confirm=confirm, confirm_slug=confirm_slug)
+            forget_project(settings, project_id)
+            return result
     if project_id.casefold() == "v2":
         raise ValueError("Slug reservado para o namespace de storage v2")
     client = s3_client or _create_s3_client(settings)
@@ -794,7 +805,9 @@ def purge_total(settings: Settings, project_id: str, *, confirm: bool, confirm_s
         storage.recover_workspaces()
         assert_no_inbox_dependents(settings, project_id)
         if not storage.catalog.rows(project_id):
-            return _purge_legacy(settings, project_id, confirm=confirm, confirm_slug=confirm_slug, s3_client=client)
+            result = _purge_legacy(settings, project_id, confirm=confirm, confirm_slug=confirm_slug, s3_client=client)
+            forget_project(settings, project_id)
+            return result
         legacy = _locate_project(settings, project_id, s3_client=client)
         status = project_storage_status(settings, project_id, s3_client=client) if (
             legacy or storage.catalog.active(project_id)
@@ -811,6 +824,7 @@ def purge_total(settings: Settings, project_id: str, *, confirm: bool, confirm_s
             shutil.rmtree(legacy[1])
         for bucket in (settings.s3_bucket_warm, settings.s3_bucket_cold):
             _s3_delete_prefix_verified(client, bucket, project_id)
+        forget_project(settings, project_id)
         with (settings.state_dir / "purge_audit.jsonl").open("a", encoding="utf-8") as fh:
             fh.write(json.dumps({**audit, "phase": "completed"}, ensure_ascii=False) + "\n")
         return audit

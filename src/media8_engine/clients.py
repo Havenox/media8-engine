@@ -95,7 +95,7 @@ async def probe_satellites(settings: Settings) -> dict[str, Any]:
         "bgremover": (settings.bgr_url, {}),
         "whisperx": (settings.whisperx_url, {}),
         "rea_video": (settings.rea_video_url, {}),
-        "hf_studio": (settings.hf_studio_url, {}),
+        "hf_studio": (settings.hf_studio_health_url or settings.hf_studio_url, {}),
         "hf_renderer": (settings.hf_renderer_url, {}),
         "downloader": (settings.downloader_url, _headers(api_key=settings.downloader_api_key)),
     }

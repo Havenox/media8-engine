@@ -40,6 +40,10 @@ from media8_engine.config import Settings, get_settings
 from media8_engine.gpu_lock import inspect_gpu, inspect_runtime_caps
 from media8_engine.job_queue import EngineJobQueue
 from media8_engine.mcp_gateway import create_mcp_server
+from media8_engine.drive_api import guide_legacy
+from media8_engine.drive_ingest import DriveIngestion, IngestRequest as DriveIngestRequest, ScanRequest as DriveScanRequest
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from media8_engine.resident_gpu import ResidentGpuLane
 from media8_engine.scheduler import ResourceScheduler
 from media8_engine.storage_format import StorageIntegrityError
@@ -128,8 +132,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return await whisper_lane.submit(lambda: whisperx.transcribe(**options), batch=batch_id, cache_key=key)
 
     portaria_cpu = asyncio.Semaphore(cfg.media_portaria_cpu_slots)
+    drive = DriveIngestion(cfg, job_queue, gpu_lock, portaria_cpu)
     mcp_srv = create_mcp_server(cfg, gpu_lock, job_queue=job_queue, portaria_cpu=portaria_cpu,
-                               run_qa=run_qa, run_transcription=run_transcription)
+                               run_qa=run_qa, run_transcription=run_transcription, drive=drive)
     mcp_app = mcp_srv.streamable_http_app(
         streamable_http_path="/",
         json_response=True,
@@ -161,7 +166,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     class ProjectMutationRoute(APIRoute):
         def get_route_handler(self):
             handler = super().get_route_handler()
-            if (not self.path.startswith("/v1/projects/{project_id}/") or "/storage/" in self.path
+            if (not self.path.startswith("/v1/projects/{project_id}/") or "/storage/" in self.path or "/drive/" in self.path
                 or self.path.endswith(("/upload", "/upload-raw"))) or not (
                 self.methods & {"POST", "PUT", "PATCH", "DELETE"}
             ):
@@ -173,6 +178,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return guarded
 
     app.router.route_class = ProjectMutationRoute
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, exc: RequestValidationError):
+        if "/drive/" not in request.url.path:
+            return await request_validation_exception_handler(request, exc)
+        return JSONResponse(status_code=422, content={
+            "detail": {"code": "drive_request_invalid", "fields": [
+                {"loc": error["loc"], "type": error["type"]} for error in exc.errors()
+            ]},
+        })
 
     @app.exception_handler(StorageConflict)
     @app.exception_handler(StorageIntegrityError)
@@ -264,6 +279,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "version": __version__,
             "engine_version": ENGINE_VERSION,
             "min_client_version": MIN_CLIENT_VERSION,
+            "google_drive": {"configured": drive.configured()},
             "media_portaria": {"mode": portaria_mode, "audio_policy": audio_policy,
                                "audio_opus_enabled": audio_policy in {"opus_all", "role_based"}},
             "gpu": inspect_gpu(),
@@ -728,6 +744,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         async_job: bool = Query(default=False),
         batch_id: str | None = Query(default=None),
     ):
+        guide_legacy(req.url, req.intent, req.project_id)
         if async_job and req.intent == "return":
             raise HTTPException(status_code=400, detail="intent='return' devolve stream MP4 direto e não suporta async_job=true.")
 
@@ -735,6 +752,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return await url_ingest.handle_ingest_url(cfg, gpu_lock, req, cpu_pool=portaria_cpu)
 
         return await _run_or_enqueue(async_job, batch_id, req.project_id, f"ingest_url:{req.intent}", _work)
+
+    @app.post("/v1/projects/{project_id}/drive/scan", dependencies=[Depends(require_api_key)])
+    async def scan_project_drive(project_id: str, req: DriveScanRequest):
+        return await drive.scan(_validate_id(project_id), req)
+
+    @app.get("/v1/projects/{project_id}/drive/sources", dependencies=[Depends(require_api_key)])
+    def list_project_drive_sources(project_id: str, scan_id: str | None = None,
+                                   cursor: str | None = None, limit: int = Query(100, ge=1, le=500)):
+        return drive.sources(_validate_id(project_id), scan_id, cursor, limit)
+
+    @app.post("/v1/projects/{project_id}/drive/ingest", status_code=202,
+              dependencies=[Depends(require_api_key)])
+    async def ingest_project_drive(project_id: str, req: DriveIngestRequest):
+        return await drive.ingest(_validate_id(project_id), req)
 
     # ---------------- REA-Video Reference Proxy & Biblioteca ----------------
 

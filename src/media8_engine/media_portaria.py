@@ -416,7 +416,7 @@ async def normalize_media(settings, scheduler, source: Path, role: str, normaliz
              "has_alpha": None, "master_preserved": False, "audio_policy": audio_policy,
              "audio_opus_enabled": audio_policy == "opus_all",
              "allow_sdr_master_transcode": allow_sdr_master_transcode}
-    if normalize_mode == "off" or role == "recipe":
+    if normalize_mode == "off" or role in {"doc", "recipe"}:
         return source, {**facts, "action": "bypass" if normalize_mode == "off" else "pass_through"}
     try:
         async with cpu_pool:
