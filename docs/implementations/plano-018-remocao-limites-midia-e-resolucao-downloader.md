@@ -24,7 +24,7 @@ Para `rea_analyze`, `ref_resolution` vale na ausência de limite explícito. O p
 
 ## Prova controlada
 
-O vídeo `pXssVl0mt0s` reproduziu em produção três respostas `413`, todas com 543,8 MiB. A versão candidata respondeu pelo endpoint `/v1/inspect` do downloader com os resultados abaixo. A prova consultou somente metadados.
+O vídeo `pXssVl0mt0s` reproduziu em produção três respostas `413`, todas com 543,8 MiB. Após o corte, o gateway publicado respondeu pelo endpoint `POST /v1/ingest-url` com os resultados abaixo. A prova consultou somente metadados. O cliente instalado 1.5.0 (`ccdde53`) também retornou o formato `18` com `m8.py ingest-url --intent inspect --max-height 480 --mode light`.
 
 | Pedido | HTTP | Formato | Dimensões | Bytes estimados |
 | --- | --- | --- | --- | ---: |
@@ -32,5 +32,13 @@ O vídeo `pXssVl0mt0s` reproduziu em produção três respostas `413`, todas com
 | `480p` com `light` | 200 | `18` | 640 × 360 | 128.796.375 |
 | `720p` com `light` | 200 | `136+140` | 1280 × 720 | 342.496.078 |
 | `1080p` com `light` | 200 | `137+140` | 1920 × 1080 | 569.061.972 |
+
+## Comutação em 12/12/2026 às 23h39 BRT
+
+- Engine `1.8.1` em `6200766` (`6684139` backend, `64ebf3f` Compose). Downloader `0.1.1` em `7b5e819` (`a3310e3` backend, `b137690` Compose). Somente esses dois containers foram recriados. O renderer manteve a continuidade e os demais containers conservaram seus IDs.
+- A fila, o scheduler e o renderer estavam ociosos antes e depois do corte. A engine e os seis satélites responderam com saúde. As suítes dos containers publicados passaram com 216 testes da engine e 45 do downloader, com estado e staging de teste descartáveis.
+- Os dois inventários de projetos HOT têm a mesma assinatura e 163 diretórios. O SQLite preservou o mesmo esquema e o conteúdo das quatro tabelas, incluindo 635 registros de jobs. No RustFS, nomes, tamanhos e ETags coincidem com o inventário do Plano 017, com 1.679 objetos WARM e zero COLD. Os hashes dos arquivos de ambiente coincidem com a baseline.
+- Ao final, o staging estava vazio e os ambientes descartáveis de teste tinham sido removidos. A auditoria dos links locais nos documentos do Plano 018, nos índices e nos registros operacionais encontrou zero destinos quebrados.
+- Backup em `C:\Users\Havenox\backups\media8\plano-018-20261212-233507`. O manifesto cobre os bundles Git, o snapshot consistente do SQLite e as evidências. Imagens de rollback `m8-media8-engine:rollback-pre-plano018` e `m8-media-downloader:rollback-pre-plano018`. Para reverter, use as revisões de produção anteriores `f75e5f5` e `023ef0c` com as imagens correspondentes. Os containers montam o checkout, portanto a tag por si só não reverte o código.
 
 [Contrato REST e MCP](../api-and-mcp.md)
