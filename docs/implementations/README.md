@@ -18,3 +18,4 @@
 - [Plano 015B.1 · Portaria de áudio FLAC e Opus](plano-015b1-portaria-audio-flac-opus.md)
 - [Plano 016 · Ingestão nativa do Google Drive](plano-016-ingestao-google-drive.md)
 - [Plano 017 · Resiliência de listagem e fila por padrão](plano-017-resiliencia-listagem-e-async-padrao.md)
+- [Plano 018 · Limites de mídia e seleção de resolução](plano-018-remocao-limites-midia-e-resolucao-downloader.md)
