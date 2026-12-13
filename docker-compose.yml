@@ -20,7 +20,6 @@ services:
       - JOBS_DIR=/data/jobs
       - STATE_DIR=/data/state
       - M8_STUDIO_DATA=/data/m8studio
-      - INGEST_TMP_DIR=/tmp/m8-ingest
       - MEDIA_PORTARIA_ENV_FILE=/run/media8-config/.env
       - GOOGLE_DRIVE_ENV_FILE=/run/media8-config/.env
       - HF_STUDIO_HEALTH_URL=${HF_STUDIO_HEALTH_URL:-http://host.docker.internal:3010}
@@ -34,8 +33,6 @@ services:
       - ./data/jobs:/data/jobs
       - ./data/state:/data/state
       - ${M8_STUDIO_DATA_HOST:-D:/M8StudioData}:/data/m8studio
-    tmpfs:
-      - /tmp/m8-ingest:rw,noexec,nosuid,size=1024m
     networks:
       - default
       - m8-internal
