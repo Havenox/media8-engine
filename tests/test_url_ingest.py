@@ -56,8 +56,11 @@ def test_ingest_url_inspect_return_and_proxy_error(tmp_path: Path, monkeypatch: 
     app = create_app(cfg)
     sample = b"MP4_RETURN_BYTES_" * 512
 
-    async def _fake_inspect(_cfg, *, url: str):
-        return {"normalized_url": url, "platform": "youtube", "extractor": "youtube", "duration": 15.0}
+    async def _fake_inspect(_cfg, *, url: str, **options):
+        if options:
+            assert options == {"max_height": 480, "max_resolution": "480p", "normalize_mode": "light"}
+        return {"normalized_url": url, "platform": "youtube", "extractor": "youtube",
+                "duration": 15.0, "filesize_approx": 15 * 1024**3}
 
     async def _fake_stream(_cfg, *, url: str, **_kwargs):
         if "auth-fail" in url:
@@ -74,6 +77,12 @@ def test_ingest_url_inspect_return_and_proxy_error(tmp_path: Path, monkeypatch: 
         r1 = client.post("/v1/ingest-url", json={"url": "https://youtube.com/shorts/demo", "intent": "inspect"})
         assert r1.status_code == 200
         assert r1.json()["platform"] == "youtube"
+        assert r1.json()["filesize_approx"] == 15 * 1024**3
+        limited = client.post("/v1/ingest/url", json={
+            "url": "https://youtube.com/watch?v=demo", "intent": "inspect",
+            "max_height": 480, "resolution": "480p", "mode": "light",
+        })
+        assert limited.status_code == 200
 
         r2 = client.post("/v1/ingest-url", json={"url": "https://youtube.com/shorts/demo", "intent": "return"})
         assert r2.status_code == 200
@@ -94,7 +103,8 @@ def test_ingest_url_rea_analyze_cleans_staging_on_success_and_error(tmp_path: Pa
     async def _fake_stream(_cfg, **_kwargs):
         return AsyncExitStack(), _FakeStreamResp(sample)
 
-    async def inspect(_cfg,*,url):
+    async def inspect(_cfg,*,url,**options):
+        assert options["max_resolution"] == "720p"
         return {"platform":"tiktok","id":"1","normalized_url":url}
     monkeypatch.setattr(clients,"inspect_url_via_downloader",inspect)
     seen_files: list[Path] = []
@@ -142,6 +152,7 @@ def test_ingest_url_save_routes_respect_warm_lock_and_broll(tmp_path: Path, monk
                 "intent": "save_reference",
                 "project_id": "proj_url",
                 "target_name": "ref_corte.mp4",
+                "ref_resolution": "720p",
             },
         )
         assert r_ref.status_code == 200
@@ -212,6 +223,29 @@ def test_ingest_resolution_mode_and_timing_headers(tmp_path, monkeypatch):
         assert response.headers["X-Media-Extract-Download-Ms"] == "80"
         assert response.headers["X-Media-Normalize-Ms"] == "15"
         assert response.headers["X-Media-Encoder-Used"] == "h264_nvenc"
+
+
+@pytest.mark.parametrize("free_gib", [20, 10])
+def test_save_large_url_checks_hot_disk(tmp_path, monkeypatch, free_gib):
+    from types import SimpleNamespace
+    from media8_engine import media_staging
+
+    cfg = _make_cfg(tmp_path).model_copy(update={"max_upload_mb": 1})
+    monkeypatch.setattr(media_staging.shutil, "disk_usage",
+                        lambda _: SimpleNamespace(free=free_gib * 1024**3))
+
+    async def stream(_cfg, **kwargs):
+        assert kwargs["max_height"] == 480
+        assert kwargs["normalize_mode"] == "light"
+        return AsyncExitStack(), _FakeStreamResp(b"sample", {"x-media-size-bytes": str(15 * 1024**3)})
+
+    monkeypatch.setattr(clients, "open_downloader_stream", stream)
+    with TestClient(create_app(cfg)) as client:
+        response = client.post("/v1/ingest-url", json={
+            "url": "https://example.org/video.mp4", "intent": "save_inbox",
+            "project_id": "huge", "max_height": 480, "normalize_mode": "light",
+        })
+    assert response.status_code == (200 if free_gib > 15 else 507), response.text
 
 
 def test_preprocess_nvenc_first_fallback_under_scheduler(tmp_path, monkeypatch, caplog):

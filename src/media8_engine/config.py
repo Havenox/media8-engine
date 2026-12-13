@@ -68,6 +68,7 @@ class Settings(BaseSettings):
     hf_renderer_token: str = ""
     downloader_url: str = "http://m8-media-downloader:8790"
     downloader_api_key: str = ""
+    downloader_read_timeout_sec: float | None = Field(default=None, gt=0)
 
     # Diretórios internos
     m8_studio_data: Path = Path("/data/m8studio")
@@ -97,7 +98,7 @@ class Settings(BaseSettings):
 
     # Rede / Upload LAN / CORS (para media8-engine-client e futura Workstation web)
     cors_origins: str = ""
-    max_upload_mb: int = 0
+    max_upload_mb: int = 0  # Optional cap for doc and recipe uploads.
 
     @property
     def projects_dir(self) -> Path:

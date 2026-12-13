@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field
 
 
 class GpuLockAcquireRequest(BaseModel):
@@ -124,8 +124,12 @@ class IngestUrlRequest(BaseModel):
     normalize_h264: bool = True
     normalize: Literal["auto", "off"] = "auto"
     ref_resolution: Literal["720p", "1080p"] = "720p"
-    max_resolution: Literal["720p", "1080p", "4k", "2160p", "source"] | None = None
-    normalize_mode: Literal["fast", "light", "edit", "archive", "raw", "project"] | None = None
+    max_resolution: Literal["480p", "720p", "1080p", "4k", "2160p", "source"] | None = Field(
+        default=None, validation_alias=AliasChoices("max_resolution", "resolution"),
+    )
+    normalize_mode: Literal["fast", "light", "edit", "archive", "raw", "project"] | None = Field(
+        default=None, validation_alias=AliasChoices("normalize_mode", "mode"),
+    )
     prepare_broll: bool = True
 
 

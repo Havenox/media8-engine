@@ -206,6 +206,40 @@ def test_caps_and_dependencies(lab, monkeypatch):
     assert storage_format.dependencies(project, storage_format.inventory(project)["entries"])["inbox_projects"] == []
 
 
+@pytest.mark.parametrize(("size_gib", "free_gib"), [(15, 50), (30, 50), (30, 20)])
+def test_large_drive_media_only_checks_disk(lab, monkeypatch, size_gib, free_gib):
+    from collections import namedtuple
+    from media8_engine import media_staging
+
+    client, cfg, project, upstream, _ = lab
+    cfg.max_upload_mb = 1
+    size = size_gib * 1024**3
+    upstream.files["master"] = {**metadata("master", "Master.mov", "video/quicktime"), "size": str(size)}
+    usage = namedtuple("Usage", "total used free")
+    monkeypatch.setattr(media_staging.shutil, "disk_usage",
+                        lambda _: usage(100 * 1024**3, (100 - free_gib) * 1024**3, free_gib * 1024**3))
+    sample = b"fixture media"
+    calls = []
+
+    async def download(_self, meta, keys, partial, export_mime, limit, reserve, update, checkpoint):
+        assert drive_api.blob_size(meta) == size
+        assert limit is None
+        calls.append(size)
+        reserve(size)
+        partial.write_bytes(sample)
+        return len(sample), hashlib.sha256(sample).hexdigest(), len(sample)
+
+    monkeypatch.setattr(drive_api.DriveApi, "download", download)
+    item = {"drive_file_id": "master", "role": "inbox", "normalize": "off"}
+    result = finished(client, submit(client, scan(client), item))["result"]["items"][0]
+    if free_gib > size_gib:
+        assert calls == [size]
+        assert result["status"] == "ingested"
+        assert (project / result["stored_path"]).read_bytes() == sample
+    else:
+        assert calls == []
+        assert result["error"]["code"] == "drive_insufficient_storage"
+
 def test_aggregate_doc_cap_serializes_publication(lab, monkeypatch):
     client, _, _, upstream, _ = lab
     upstream.files["second"] = metadata("second", "Second.pdf", "application/pdf", PDF + b"2")

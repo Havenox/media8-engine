@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import re
-import shutil
 import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -15,7 +14,7 @@ import aiofiles
 from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 
-from media8_engine import clients, transfer
+from media8_engine import clients, media_staging, transfer
 from media8_engine.config import Settings
 from media8_engine.gpu_lock import GpuLockManager
 from media8_engine.schemas import IngestUrlRequest
@@ -72,17 +71,23 @@ def _safe_mp4_name(target_name: str | None, meta: dict[str, Any]) -> str:
     return clean
 
 
-async def _stream_to_temp_file(dl_resp: Any, dest: Path, expected_sha256: str | None) -> int:
+async def _stream_to_temp_file(
+    dl_resp: Any, dest: Path, expected_sha256: str | None, *, reserve,
+) -> int:
     dest.parent.mkdir(parents=True, exist_ok=True)
     h = hashlib.sha256()
     total = 0
+    size_hint = _media_headers_dict(dl_resp.headers)["size_bytes"] or 0
+    reserve(size_hint)
     async with aiofiles.open(dest, "wb") as out:
         async for chunk in dl_resp.aiter_bytes(_CHUNK_BYTES):
             if not chunk:
                 continue
+            reserve(max(len(chunk), size_hint - total))
             total += len(chunk)
             h.update(chunk)
             await out.write(chunk)
+    reserve(0)
     if expected_sha256 and h.hexdigest() != expected_sha256:
         raise HTTPException(
             status_code=400,
@@ -98,22 +103,27 @@ async def handle_ingest_url(
     *,
     cpu_pool=None,
 ) -> dict[str, Any] | StreamingResponse:
-    if req.intent == "inspect":
-        return await clients.inspect_url_via_downloader(settings, url=req.url)
-
-    policy = {}
+    policy: dict[str, Any] = {}
+    if req.max_height is not None:
+        policy["max_height"] = req.max_height
     if req.max_resolution is not None:
         policy["max_resolution"] = req.max_resolution
+    elif req.max_height is None and (req.intent == "rea_analyze" or (
+        req.intent in {"inspect", "return"} and "ref_resolution" in req.model_fields_set
+    )):
+        policy["max_resolution"] = req.ref_resolution
     if req.normalize_mode is not None:
         policy["normalize_mode"] = req.normalize_mode
-    elif req.normalize_h264:
-        policy["normalize_mode"] = "fast" if req.intent in ("return", "save_asset") else "edit"
+    elif req.normalize_h264 and req.intent in {"return", "rea_analyze"}:
+        policy["normalize_mode"] = "fast" if req.intent == "return" else "edit"
+
+    if req.intent == "inspect":
+        return await clients.inspect_url_via_downloader(settings, url=req.url, **policy)
 
     if req.intent == "return":
         stack, dl_resp = await clients.open_downloader_stream(
             settings,
             url=req.url,
-            max_height=req.max_height,
             normalize_h264=req.normalize_h264,
             **policy,
         )
@@ -149,13 +159,11 @@ async def handle_ingest_url(
 
     if req.intent == "rea_analyze":
         from . import ref_profiles as refs
-        info = await clients.inspect_url_via_downloader(settings, url=req.url)
+        info = await clients.inspect_url_via_downloader(settings, url=req.url, **policy)
         pub = refs.publication(info, req.url)
         root = refs.library_root(settings)
         wanted = refs.options(settings, req.lang, req.ocr, req.stems, req.packaging)
         variant = {"max_height": req.max_height, "normalize_h264": req.normalize_h264}
-        if req.max_resolution is not None:
-            variant["max_resolution"] = req.max_resolution
         variant.update(policy)
         async with refs.flight(root,"url:"+refs.publication_key(pub)):
             cached = refs.for_publication(root, pub, wanted, variant, req.refresh)
@@ -166,20 +174,17 @@ async def handle_ingest_url(
                 result=refs.response(root,cached)
                 refs.bind(settings,req.project_id,result)
                 return {"intent":"rea_analyze", "url":req.url,"media":cached["variant"],"rea":result}
-            stage_dir = settings.ingest_tmp_dir / f"rea_{uuid.uuid4().hex[:10]}"
-            stage_dir.mkdir(parents=True, exist_ok=True)
-            tmp_mp4 = stage_dir / "reference.mp4"
-            try:
+            with media_staging.stage_upload(settings, None) as (stage_dir, reserve):
+                tmp_mp4 = stage_dir / "reference.mp4"
                 stack, dl_resp = await clients.open_downloader_stream(
                     settings,
                     url=req.url,
-                    max_height=req.max_height,
                     normalize_h264=req.normalize_h264,
                     **policy,
                 )
-                meta = _media_headers_dict(dl_resp.headers)
                 try:
-                    await _stream_to_temp_file(dl_resp, tmp_mp4, meta["sha256"])
+                    meta = _media_headers_dict(dl_resp.headers)
+                    await _stream_to_temp_file(dl_resp, tmp_mp4, meta["sha256"], reserve=reserve)
                 finally:
                     await stack.aclose()
 
@@ -195,8 +200,6 @@ async def handle_ingest_url(
                 )
                 refs.bind(settings,req.project_id,rea_res)
                 return {"intent": "rea_analyze", "url": req.url, "media": meta, "rea": rea_res}
-            finally:
-                shutil.rmtree(stage_dir, ignore_errors=True)
 
     # save_inbox | save_reference | save_asset
     project_slug = req.project_id.strip() if req.project_id else None
@@ -206,11 +209,13 @@ async def handle_ingest_url(
         proj = transfer.ensure_project_hot_for_write(settings, project_slug).resolve()
         project_id = proj.name
 
+    if not policy.keys() & {"max_height", "max_resolution", "normalize_mode"}:
+        policy["max_resolution"] = "source"
     stack, dl_resp = await clients.open_downloader_stream(
         settings,
         url=req.url,
-        max_resolution="source",
         normalize_h264=False,
+        **policy,
     )
     try:
         meta = _media_headers_dict(dl_resp.headers)

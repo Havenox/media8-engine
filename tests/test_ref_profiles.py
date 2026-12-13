@@ -171,7 +171,7 @@ def test_url_lookup_before_download_and_variants(tmp_path, monkeypatch):
     inspected = []
     downloaded = []
 
-    async def inspect(_cfg, *, url):
+    async def inspect(_cfg, *, url, **options):
         inspected.append(url)
         return {"id": "abc123", "platform": "video-host", "normalized_url": url}
 

@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
 from media8_engine import clients, storage_manager
@@ -142,12 +143,27 @@ def test_upload_max_mb_limit_returns_413(tmp_path: Path) -> None:
     with TestClient(app) as client:
         r = client.post(
             "/v1/projects/p_lim/upload-raw",
-            params={"filename": "big.bin", "target": "inbox"},
+            params={"filename": "big.json", "target": "recipe"},
             content=too_big,
         )
         assert r.status_code == 413
-        assert not (cfg.projects_dir / "p_lim" / "inbox" / "big.bin").exists()
+        assert not (cfg.projects_dir / "p_lim" / "recipe" / "big.json").exists()
 
+
+@pytest.mark.parametrize("free_gib", [30, 10])
+def test_raw_large_media_checks_disk_only(tmp_path, monkeypatch, free_gib):
+    from types import SimpleNamespace
+    from media8_engine import media_staging
+
+    cfg = _make_settings(tmp_path, max_upload_mb=1)
+    monkeypatch.setattr(media_staging.shutil, "disk_usage",
+                        lambda _: SimpleNamespace(free=free_gib * 1024**3))
+    with TestClient(create_app(cfg)) as client:
+        response = client.post(
+            "/v1/projects/p_large/upload-raw", params={"filename": "master.mov", "normalize": "off"},
+            headers={"content-length": str(15 * 1024**3)}, content=b"sample",
+        )
+    assert response.status_code == (200 if free_gib > 15 else 507), response.text
 
 def test_files_listing_and_download_range_206_and_renders(tmp_path: Path) -> None:
     cfg = _make_settings(tmp_path)

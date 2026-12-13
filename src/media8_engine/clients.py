@@ -642,13 +642,22 @@ def _raise_downloader_error(resp: httpx.Response, raw_body: bytes | None = None)
     )
 
 
-async def inspect_url_via_downloader(settings: Settings, *, url: str) -> dict[str, Any]:
+def _downloader_options(max_height, max_resolution, normalize_mode) -> dict[str, Any]:
+    return {key: value for key, value in {
+        "max_height": max_height, "max_resolution": max_resolution, "normalize_mode": normalize_mode,
+    }.items() if value is not None}
+
+
+async def inspect_url_via_downloader(
+    settings: Settings, *, url: str, max_height: int | None = None,
+    max_resolution: str | None = None, normalize_mode: str | None = None,
+) -> dict[str, Any]:
     headers = _headers(api_key=settings.downloader_api_key)
     try:
         async with httpx.AsyncClient(timeout=90.0) as client:
             r = await client.post(
                 f"{settings.downloader_url.rstrip('/')}/v1/inspect",
-                json={"url": url},
+                json={"url": url, **_downloader_options(max_height, max_resolution, normalize_mode)},
                 headers=headers,
             )
             if not r.is_success:
@@ -676,17 +685,13 @@ async def open_downloader_stream(
 ) -> tuple[AsyncExitStack, httpx.Response]:
     """Abre stream no m8-media-downloader validando status antes de iniciar repasse."""
     headers = _headers(api_key=settings.downloader_api_key)
-    payload: dict[str, Any] = {"url": url, "normalize_h264": normalize_h264}
-    if max_height is not None:
-        payload["max_height"] = max_height
-    if max_resolution is not None:
-        payload["max_resolution"] = max_resolution
-    if normalize_mode is not None:
-        payload["normalize_mode"] = normalize_mode
+    payload = {"url": url, "normalize_h264": normalize_h264,
+               **_downloader_options(max_height, max_resolution, normalize_mode)}
 
     stack = AsyncExitStack()
     try:
-        client = await stack.enter_async_context(httpx.AsyncClient(timeout=httpx.Timeout(connect=10.0, read=950.0, write=30.0, pool=10.0)))
+        timeout = httpx.Timeout(connect=10.0, read=settings.downloader_read_timeout_sec, write=30.0, pool=10.0)
+        client = await stack.enter_async_context(httpx.AsyncClient(timeout=timeout))
         resp = await stack.enter_async_context(
             client.stream("POST", f"{settings.downloader_url.rstrip('/')}/v1/download", json=payload, headers=headers)
         )
@@ -705,6 +710,9 @@ async def open_downloader_stream(
             detail=f"m8-media-downloader indisponível: {exc}",
             retryable=True,
         ) from exc
+    except BaseException:
+        await stack.aclose()
+        raise
 
 
 async def analyze_file_via_rea(

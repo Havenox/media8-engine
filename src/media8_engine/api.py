@@ -5,14 +5,16 @@ from __future__ import annotations
 import asyncio
 import logging
 import secrets
+import tempfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Awaitable, Callable, Literal
 
-from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.routing import APIRoute
+from starlette.datastructures import UploadFile
 
 from media8_engine import media_portaria
 from media8_engine import (
@@ -26,6 +28,7 @@ from media8_engine import (
     ref_profiles,
     camera_captions,
     clients,
+    media_staging,
     qa_gate,
     rea_series,
     render_approval,
@@ -462,10 +465,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         _validate_id(project_id)
         return transfer.preflight(cfg, project_id, req)
 
-    @app.post("/v1/projects/{project_id}/upload", dependencies=[Depends(require_api_key)], response_model=transfer.UploadReceipt)
+    @app.post(
+        "/v1/projects/{project_id}/upload", dependencies=[Depends(require_api_key)],
+        response_model=transfer.UploadReceipt,
+        openapi_extra={"requestBody": {"required": True, "content": {"multipart/form-data": {"schema": {
+            "type": "object", "required": ["file"], "properties": {"file": {"type": "string", "format": "binary"}},
+        }}}}},
+    )
     async def upload_project_file(
         project_id: str,
-        file: UploadFile = File(...),
+        request: Request,
         target: transfer.UploadTarget = Query(default="inbox"),
         subdir: str = Query(default=""),
         overwrite: bool = Query(default=False),
@@ -475,17 +484,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_sdr_master_transcode: bool = Query(default=False),
     ):
         _validate_id(project_id)
-        return await transfer.stream_upload_multipart(
-            cfg,
-            project_id,
-            file,
-            target=target,
-            subdir=subdir,
-            overwrite=overwrite,
-            expected_sha256=expected_sha256,
-            normalize=normalize, ref_resolution=ref_resolution, scheduler=gpu_lock, cpu_pool=portaria_cpu,
-            allow_sdr_master_transcode=allow_sdr_master_transcode,
-        )
+        spool = Path(tempfile.gettempdir())
+        margin = cfg.media_portaria_min_free_mb * 1024**2
+
+        async def guarded_receive():
+            message = await request.receive()
+            if message["type"] == "http.request" and (body := message.get("body")):
+                media_staging.check_space(spool, margin + len(body))
+            return message
+
+        with media_staging.handle_disk_full():
+            async with Request(request.scope, guarded_receive).form() as form:
+                file = form.get("file")
+                if not isinstance(file, UploadFile):
+                    raise HTTPException(422, detail=[{"loc": ["body", "file"], "msg": "Envie um arquivo multipart."}])
+                return await transfer.stream_upload_multipart(
+                    cfg, project_id, file, target=target, subdir=subdir, overwrite=overwrite,
+                    expected_sha256=expected_sha256, normalize=normalize, ref_resolution=ref_resolution,
+                    scheduler=gpu_lock, cpu_pool=portaria_cpu, allow_sdr_master_transcode=allow_sdr_master_transcode,
+                )
 
     @app.post("/v1/projects/{project_id}/upload-raw", dependencies=[Depends(require_api_key)], response_model=transfer.UploadReceipt)
     async def upload_project_file_raw(

@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from . import media_identity, media_portaria, media_staging, transfer
 from .drive_api import (
-    EXPORT_LIMIT, EXPORTS, FOLDER, LARGE_BLOB, MEDIA_LIMIT, NATIVE, TOKEN,
+    EXPORT_LIMIT, EXPORTS, FOLDER, LARGE_BLOB, NATIVE, TOKEN,
     ApiKeyDriveAuthProvider, DriveApi, DriveError, EnvDriveSettingsProvider, blob_size, disk_call,
 )
 from .drive_catalog import (
@@ -448,10 +448,10 @@ class DriveIngestion:
         limits = {"doc": DOC_LIMIT, "recipe": RECIPE_LIMIT}
         export_mime = node["export_mime_type"]
         expected = entry["bytes_expected"]
-        cap = EXPORT_LIMIT if export_mime else limits.get(role, MEDIA_LIMIT)
-        if self.settings.max_upload_mb > 0:
+        cap = EXPORT_LIMIT if export_mime else limits.get(role)
+        if cap is not None and self.settings.max_upload_mb > 0:
             cap = min(cap, self.settings.max_upload_mb * 1024**2)
-        if expected is not None and expected > cap:
+        if cap is not None and expected is not None and expected > cap:
             raise DriveError("doc_retention_limit" if role == "doc" else "drive_file_limit", 413)
         if catalog.project.stat().st_dev != self.settings.m8_studio_data.resolve().stat().st_dev:
             raise DriveError("drive_staging_volume_mismatch", 409)
@@ -477,9 +477,8 @@ class DriveIngestion:
             try:
                 async with self.download_slots.hold(large):
                     phase("downloading")
-                    async with asyncio.timeout(7200):
-                        size, digest, transferred = await api.download(meta, keys, partial, export_mime,
-                                                                      cap, reserve, update, checkpoint)
+                    size, digest, transferred = await api.download(meta, keys, partial, export_mime,
+                                                                  cap, reserve, update, checkpoint)
             except TimeoutError:
                 raise DriveError("drive_download_timeout", 503, retryable=True) from None
             except DriveError as error:

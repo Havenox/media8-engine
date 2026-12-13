@@ -18,7 +18,7 @@ import httpx
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, HttpUrl, model_validator
 
-from . import clients, ref_profiles as refs, transfer, url_ingest
+from . import clients, media_staging, ref_profiles as refs, transfer, url_ingest
 from .edit_presets import read, write
 from .editorial_schema import asset
 from .job_queue import EpisodeCancelled, current_episode, current_job
@@ -118,15 +118,14 @@ async def episode_source(cfg, item: Episode):
     if item.url:
         url = str(item.url)
         publication = refs.publication(await clients.inspect_url_via_downloader(cfg, url=url), url)
-        cfg.ingest_tmp_dir.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix="rea-series-", dir=cfg.ingest_tmp_dir) as directory:
-            path = Path(directory) / "reference.mp4"
+        with media_staging.stage_upload(cfg, None) as (directory, reserve):
+            path = directory / "reference.mp4"
             stack, remote = await clients.open_downloader_stream(
                 cfg, url=url, max_height=1080, normalize_h264=False,
             )
             try:
                 metadata = url_ingest._media_headers_dict(remote.headers)
-                await url_ingest._stream_to_temp_file(remote, path, metadata["sha256"])
+                await url_ingest._stream_to_temp_file(remote, path, metadata["sha256"], reserve=reserve)
             finally:
                 await stack.aclose()
             yield path, {"multipart": True, "pub": publication, "variant": metadata}

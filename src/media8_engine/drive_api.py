@@ -29,7 +29,6 @@ EXPORTS = {
     NATIVE + "spreadsheet": (XLSX, ".xlsx"),
 }
 EXPORT_LIMIT = 10_000_000
-MEDIA_LIMIT = 20 * 1024**3
 LARGE_BLOB = 500_000_000
 FIELDS = (
     "id,name,mimeType,size,md5Checksum,sha256Checksum,version,modifiedTime,headRevisionId,driveId,resourceKey,"
@@ -289,7 +288,7 @@ class DriveApi:
         raise DriveError("drive_scan_page_limit")
 
     async def download(self, meta: dict, keys: dict, partial: Path, export_mime: str | None,
-                       limit: int, reserve, update, checkpoint) -> tuple[int, str, int]:
+                       limit: int | None, reserve, update, checkpoint) -> tuple[int, str, int]:
         file_id = meta["id"]
         path = "files/" + file_id + ("/export" if export_mime else "")
         params = {"mimeType": export_mime} if export_mime else {"alt": "media", "supportsAllDrives": "true"}
@@ -329,7 +328,7 @@ class DriveApi:
                         start, end, length = map(int, match.groups())
                         if start != offset or end != length - 1 or (expected is not None and expected != length):
                             raise DriveError("drive_range_invalid", 502)
-                        if length > limit:
+                        if limit is not None and length > limit:
                             raise DriveError("drive_file_limit", 413)
                     else:
                         total = 0
@@ -337,7 +336,7 @@ class DriveApi:
                     with partial.open("ab" if total else "wb") as dest:
                         async for chunk in response.aiter_bytes(CHUNK):
                             checkpoint()
-                            if total + len(chunk) > limit:
+                            if limit is not None and total + len(chunk) > limit:
                                 raise DriveError("export_size_limit" if export_mime else "drive_file_limit", 413)
                             await disk_call(reserve, max(len(chunk), (expected or 0) - total))
                             await disk_call(dest.write, chunk)

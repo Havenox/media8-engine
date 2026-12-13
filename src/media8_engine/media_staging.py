@@ -1,5 +1,6 @@
 """Same-volume media staging with live reservations and orphan recovery."""
 
+import errno
 import shutil
 from contextlib import contextmanager
 from pathlib import Path
@@ -12,6 +13,16 @@ from fastapi import HTTPException
 def check_space(directory: Path, required: int) -> None:
     if shutil.disk_usage(directory).free < required:
         raise HTTPException(507, detail="Espaço insuficiente no volume do projeto.")
+
+
+@contextmanager
+def handle_disk_full():
+    try:
+        yield
+    except OSError as exc:
+        if exc.errno not in {errno.ENOSPC, errno.EDQUOT}:
+            raise
+        raise HTTPException(507, detail="Espaço insuficiente no volume de staging.") from exc
 
 
 @contextmanager
@@ -48,8 +59,9 @@ def stage_upload(settings, expected_size: int | None):
             reservation.write_text(str(amount))
 
     try:
-        reserve(expected_size or 0)
-        yield directory, reserve
+        with handle_disk_full():
+            reserve(expected_size or 0)
+            yield directory, reserve
     finally:
         with portalocker.Lock(coordination, mode="ab", timeout=30):
             marker.close()

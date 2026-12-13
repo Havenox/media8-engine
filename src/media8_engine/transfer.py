@@ -313,7 +313,7 @@ def preflight(settings: Settings, project_id: str, req: MediaPreflightRequest) -
                 return MediaReused(**_receipt(record, project_id, target, reused=True)).model_dump()
             _existing_digest(dest, rel, sha, req.overwrite)
             limit = settings.max_upload_mb * 1024 * 1024
-            if limit > 0 and req.size_bytes > limit:
+            if req.role in {"doc", "recipe"} and limit > 0 and req.size_bytes > limit:
                 raise HTTPException(413, detail="O arquivo excede o limite de upload configurado.")
             parent = dest.parent
             while not parent.exists():
@@ -417,14 +417,14 @@ async def _write_stream_atomic(
     provenance: dict | None = None,
     allow_sdr_master_transcode: bool = False,
 ) -> dict[str, Any]:
-    max_upload_mb = settings.max_upload_mb
+    role = _role(proj, dest, target)
+    max_upload_mb = settings.max_upload_mb if role in {"doc", "recipe"} else 0
     max_bytes = max_upload_mb * 1024 * 1024
     expected = expected_sha256.strip().lower() if expected_sha256 else None
     h = hashlib.sha256()
     total = 0
     if size_hint is not None and max_bytes > 0 and size_hint > max_bytes:
         raise HTTPException(413, detail=f"Upload excede o limite configurado de {max_upload_mb} MB.")
-    role = _role(proj, dest, target)
     with media_staging.stage_upload(settings, size_hint) as (directory, reserve):
         tmp = directory / ("source" + dest.suffix.lower())
         with tmp.open("xb") as out:
