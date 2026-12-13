@@ -54,7 +54,7 @@ def approve(cfg, project_id, request: ApprovalRequest):
         return record
 
 
-async def prepare(cfg, project_id, *, quality, mode, authorized, note, state=None):
+async def prepare(cfg, project_id, *, quality, mode, authorized, note, state=None, defer_capture=False):
     if quality == "draft":
         return None, []
     state = state or await asyncio.to_thread(identity, cfg, project_id)
@@ -71,7 +71,7 @@ async def prepare(cfg, project_id, *, quality, mode, authorized, note, state=Non
             raise conflict("approval_required", state, pending, "Há novas pendências de QA para o editor revisar.")
     elif mode != "autopilot" or not authorized or not (note or "").strip():
         raise conflict("autopilot_authorization_required", state, pending, "Informe a autorização explícita do editor para autopilot.")
-    elif pending:
+    elif pending and not defer_capture:
         try:
             await visual_qa.gate(cfg, project_id, "autopilot", state["composition_hash"])
         except ValueError:
@@ -89,5 +89,5 @@ async def revalidate(cfg, project_id, expected, *, mode):
     if any(state[key] != expected[key] for key in ("composition_hash", "revision")):
         pending = visual_qa.pending_checks(visual_qa.project(cfg, project_id), state["composition_hash"])
         raise conflict("approval_stale", state, pending, "composition_changed_in_queue: revise a nova composição no Studio.")
-    await prepare(cfg, project_id, quality="delivery", mode=mode, authorized=True,
-                  note="Autorização verificada na submissão", state=state)
+    return await prepare(cfg, project_id, quality="delivery", mode=mode, authorized=True,
+                         note="Autorização verificada na submissão", state=state)

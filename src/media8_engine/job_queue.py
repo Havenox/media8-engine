@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import hashlib
 import json
 import logging
+import re
 import sqlite3
 import threading
 import time
@@ -17,9 +19,31 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from .storage_guard import StorageConflict
+from .storage_format import StorageIntegrityError
+
 logger = logging.getLogger(__name__)
 ACTIVE_STATES = ("queued", "waiting_resource", "running", "cancelling")
 TERMINAL_STATES = ("completed", "failed", "cancelled")
+
+
+@dataclass(frozen=True)
+class JobRequest:
+    request_id: str
+    fingerprint: str
+
+    @classmethod
+    def from_payload(cls, request_id, payload, batch_id):
+        if request_id is None:
+            return None
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", request_id):
+            raise HTTPException(422, detail={"code": "invalid_request_id"})
+        try:
+            canonical = json.dumps({"payload": payload, "batch_id": batch_id}, sort_keys=True,
+                                   separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(422, detail={"code": "invalid_job_payload"}) from exc
+        return cls(request_id, hashlib.sha256(canonical.encode("utf-8")).hexdigest())
 
 
 class EpisodeCancelled(asyncio.CancelledError):
@@ -149,6 +173,18 @@ class EngineJobQueue:
                 )
                 """
             )
+            migrate_requests = not conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='engine_job_requests'"
+            ).fetchone()
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS engine_job_requests (
+                    project_scope TEXT NOT NULL, operation TEXT NOT NULL, request_id TEXT NOT NULL,
+                    fingerprint TEXT NOT NULL, job_id TEXT NOT NULL UNIQUE, ticket_json TEXT NOT NULL,
+                    PRIMARY KEY(project_scope, operation, request_id)
+                )
+                """
+            )
             episode_columns = {row["name"] for row in conn.execute("PRAGMA table_info(engine_job_episodes)")}
             for column in ("audio_job_id", "video_job_id", "audio_lease_id", "video_lease_id"):
                 if column not in episode_columns:
@@ -187,13 +223,18 @@ class EngineJobQueue:
                 """,
                 (now,),
             )
-            cutoff = now - self.history_retention_sec
-            conn.execute(
-                "DELETE FROM engine_jobs WHERE status IN ('completed','failed','cancelled') AND created_at < ?",
-                (cutoff,),
-            )
+            if not migrate_requests:
+                cutoff = now - self.history_retention_sec
+                conn.execute(
+                    "DELETE FROM engine_jobs WHERE status IN ('completed','failed','cancelled') AND created_at < ?",
+                    (cutoff,),
+                )
 
-            conn.execute("DELETE FROM engine_job_episodes WHERE job_id NOT IN (SELECT job_id FROM engine_jobs)")
+                conn.execute("DELETE FROM engine_job_episodes WHERE job_id NOT IN (SELECT job_id FROM engine_jobs)")
+                conn.execute(
+                    "DELETE FROM engine_job_requests WHERE job_id NOT IN (SELECT job_id FROM engine_jobs)"
+                )
+
 
     def init_episodes(self, job_id: str, manifest: list[tuple[str, bool]]) -> None:
         with self._lock, self._connect() as conn:
@@ -321,6 +362,25 @@ class EngineJobQueue:
                     (status, now, job_id),
                 )
 
+    @staticmethod
+    def _existing_ticket(conn, project_id, operation, request):
+        row = conn.execute(
+            """SELECT fingerprint, ticket_json FROM engine_job_requests
+            WHERE project_scope=? AND operation=? AND request_id=?""",
+            (json.dumps(project_id, ensure_ascii=False), operation, request.request_id),
+        ).fetchone()
+        if row is None:
+            return None
+        if row["fingerprint"] != request.fingerprint:
+            raise HTTPException(409, detail={"code": "request_conflict"})
+        return json.loads(row["ticket_json"])
+
+    def existing_ticket(self, project_id, operation, request):
+        if request is None:
+            return None
+        with self._lock, self._connect() as conn:
+            return self._existing_ticket(conn, project_id, operation, request)
+
     def submit_async(
         self,
         coro_factory: Callable[[], Awaitable[Any]],
@@ -330,10 +390,24 @@ class EngineJobQueue:
         batch_id: str | None = None,
         requires_resource: bool = False,
         initial_progress: dict[str, Any] | None = None,
+        request: JobRequest | None = None,
+        ticket_fields: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         job_id = uuid.uuid4().hex[:12]
         now = time.time()
+        ticket = {
+            "accepted": True, "job_id": job_id, "batch_id": batch_id,
+            "project_id": project_id, "operation": operation, "status": "queued",
+            **(ticket_fields or {}),
+        }
+        if request is not None:
+            ticket["status_url"] = f"/v1/jobs/{job_id}"
         with self._lock, self._connect() as conn:
+            if request is not None:
+                conn.execute("BEGIN IMMEDIATE")
+                existing = self._existing_ticket(conn, project_id, operation, request)
+                if existing is not None:
+                    return existing
             if batch_id and conn.execute(
                 "SELECT 1 FROM engine_cancelled_batches WHERE batch_id = ?", (batch_id,),
             ).fetchone():
@@ -346,6 +420,12 @@ class EngineJobQueue:
                 (job_id, batch_id, project_id, operation, now, now,
                  json.dumps(initial_progress) if initial_progress else None),
             )
+            if request is not None:
+                conn.execute(
+                    "INSERT INTO engine_job_requests VALUES (?, ?, ?, ?, ?, ?)",
+                    (json.dumps(project_id, ensure_ascii=False), operation, request.request_id,
+                     request.fingerprint, job_id, json.dumps(ticket, ensure_ascii=False)),
+                )
 
         execution = JobExecution(self, job_id)
 
@@ -372,7 +452,21 @@ class EngineJobQueue:
                     error = f"HTTP {exc.status_code}: {exc.detail}"
                     if isinstance(exc.detail, dict):
                         detail = {"status_code": exc.status_code, **exc.detail}
+                    else:
+                        detail = {"status_code": exc.status_code, "detail": exc.detail}
+                elif isinstance(exc, (StorageConflict, StorageIntegrityError)):
+                    error = "HTTP 409: operação de armazenamento recusada"
+                    detail = {"status_code": 409, "detail": str(exc)}
                 else:
+                    from .clients import DownloaderProxyError
+
+                    if isinstance(exc, DownloaderProxyError):
+                        error = f"HTTP {exc.status_code}: {exc.error_code}"
+                        detail = {"status_code": exc.status_code,
+                                  "detail": {"code": exc.error_code, "detail": exc.detail,
+                                             "retryable": exc.retryable}}
+                        self._transition(job_id, "failed", error=error, result=detail)
+                        return
                     logger.exception("Falha no job %s (%s)", job_id, operation)
                     error = f"{getattr(exc, 'error_code', None) or type(exc).__name__}: {exc}"
                 self._transition(job_id, "failed", error=error, result=detail)
@@ -387,10 +481,7 @@ class EngineJobQueue:
         task = asyncio.create_task(runner())
         self._tasks[job_id] = task
         task.add_done_callback(forget_task)
-        return {
-            "accepted": True, "job_id": job_id, "batch_id": batch_id,
-            "project_id": project_id, "operation": operation, "status": "queued",
-        }
+        return ticket
 
     def update_stage(self, job_id: str, stage: str) -> None:
         with self._lock, self._connect() as conn:

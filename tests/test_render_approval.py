@@ -58,7 +58,7 @@ def approve(client):
 def test_rest_mcp_render_and_updated_recipe(instance):
     client, root, calls = instance
     health = client.get("/health").json()
-    assert health["engine_version"] == "1.7.0"
+    assert health["engine_version"] == "1.8.0"
     assert health["min_client_version"] == "1.0.0"
     desired = {"quality": "delivery", "run_qa": False}
     missing = check_conflict(client.post(RENDER + "?async_job=true", json=desired), "approval_required")
@@ -147,3 +147,39 @@ def test_hash_includes_active_manifest_and_ignores_outputs(tmp_path):
     assert composition_hash(tmp_path) == original
     write(active, {"media": "changed"})
     assert composition_hash(tmp_path) != original
+
+
+def test_async_autopilot_returns_ticket_before_visual_gate_and_replays(instance, monkeypatch):
+    import asyncio
+    from threading import Event
+
+    client, _, calls = instance
+    entered, release = Event(), Event()
+
+    async def gate(*args):
+        entered.set()
+        assert await asyncio.to_thread(release.wait, 5)
+
+    monkeypatch.setattr(visual_qa, "gate", gate)
+    monkeypatch.setattr(visual_qa, "pending_checks", lambda *_: [] if release.is_set() else ["capture"])
+    req = {"run_qa": False, "visual_qa_mode": "autopilot"}
+    path = RENDER + "?async_job=true&request_id=autopilot"
+    try:
+        check_conflict(client.post(path, json=req), "autopilot_authorization_required")
+        req.update(autopilot_authorized=True, authorization_note="Editor autorizou a entrega automática.")
+        accepted = client.post(path, json=req)
+        assert accepted.status_code == 202
+        ticket = accepted.json()
+        assert ticket["composition_hash"]
+        assert entered.wait(1) and not calls
+        assert client.post(path, json=req).json() == ticket
+        assert client.post(path, json={**req, "output_name": "other.mp4"}).json()["detail"]["code"] == "request_conflict"
+    finally:
+        release.set()
+    for _ in range(100):
+        job = client.get(ticket["status_url"]).json()
+        if job["status"] in ("completed", "failed"):
+            break
+        time.sleep(0.01)
+    assert job["status"] == "completed", job
+    assert calls == ["/render/stream", "/renders/demo"]

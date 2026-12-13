@@ -38,7 +38,7 @@ from media8_engine import (
 )
 from media8_engine.config import Settings, get_settings
 from media8_engine.gpu_lock import inspect_gpu, inspect_runtime_caps
-from media8_engine.job_queue import EngineJobQueue
+from media8_engine.job_queue import EngineJobQueue, JobRequest
 from media8_engine.mcp_gateway import create_mcp_server
 from media8_engine.drive_api import guide_legacy
 from media8_engine.drive_ingest import DriveIngestion, IngestRequest as DriveIngestRequest, ScanRequest as DriveScanRequest
@@ -303,12 +303,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         project_id: str | None,
         operation: str,
         coro_fn: Callable[[], Awaitable[object]],
+        *, request_id=None, payload=None,
     ):
         if operation not in {"ingest_url:save_inbox", "ingest_url:save_reference", "ingest_url:save_asset"}:
             coro_fn = guarded_work(cfg, project_id, coro_fn)
         if async_job:
             ticket = job_queue.submit_async(
                 coro_fn, project_id=project_id, operation=operation, batch_id=batch_id,
+                request=JobRequest.from_payload(request_id, payload, batch_id),
                 requires_resource=not operation.startswith("ingest_url:") or operation == "ingest_url:rea_analyze",
             )
             return JSONResponse(status_code=202, content=ticket)
@@ -566,6 +568,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         req: WaveCutRequest,
         async_job: bool = Query(default=False),
         batch_id: str | None = Query(default=None),
+        request_id: str | None = Query(default=None),
     ):
         _validate_id(project_id)
 
@@ -582,7 +585,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     fps=req.fps,
                 )
 
-        return await _run_or_enqueue(async_job, batch_id, project_id, "wave_cut", _work)
+        return await _run_or_enqueue(async_job, batch_id, project_id, "wave_cut", _work,
+                                     request_id=request_id, payload=req.model_dump(mode="json"))
 
     @app.post("/v1/projects/{project_id}/transcribe", dependencies=[Depends(require_api_key)])
     async def project_transcribe(
@@ -590,6 +594,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         req: TranscribeProjectRequest,
         async_job: bool = Query(default=False),
         batch_id: str | None = Query(default=None),
+        request_id: str | None = Query(default=None),
     ):
         _validate_id(project_id)
         proj = cfg.projects_dir / project_id
@@ -618,7 +623,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     wave_align = {"error": str(exc)}
             return {"project_id": project_id, "saved_to": str(out), "word_wave_align": wave_align, **res}
 
-        return await _run_or_enqueue(async_job, batch_id, project_id, "transcribe", _work)
+        return await _run_or_enqueue(async_job, batch_id, project_id, "transcribe", _work,
+                                     request_id=request_id, payload=req.model_dump(mode="json"))
 
     @app.get("/v1/projects/{project_id}/words", dependencies=[Depends(require_api_key)])
     def get_project_words(
@@ -680,6 +686,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         req: SliceBrollRequest,
         async_job: bool = Query(default=False),
         batch_id: str | None = Query(default=None),
+        request_id: str | None = Query(default=None),
     ):
         _validate_id(project_id)
         proj = cfg.projects_dir / project_id
@@ -705,7 +712,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     fps=req.fps,
                 )
 
-        return await _run_or_enqueue(async_job, batch_id, project_id, "slice_broll", _work)
+        return await _run_or_enqueue(async_job, batch_id, project_id, "slice_broll", _work,
+                                     request_id=request_id, payload=req.model_dump(mode="json"))
 
     @app.post("/v1/projects/{project_id}/cutout", dependencies=[Depends(require_api_key)])
     async def cutout_25d(
@@ -713,6 +721,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         req: CutoutRequest,
         async_job: bool = Query(default=False),
         batch_id: str | None = Query(default=None),
+        request_id: str | None = Query(default=None),
     ):
         _validate_id(project_id)
         proj = cfg.projects_dir / project_id
@@ -738,7 +747,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             stored = Path(res["output"]).relative_to(proj)
             return {**res, "hf_asset": stored.relative_to("hf").as_posix(), "stored_path": stored.as_posix()}
 
-        return await _run_or_enqueue(async_job, batch_id, project_id, "cutout", _work)
+        return await _run_or_enqueue(async_job, batch_id, project_id, "cutout", _work,
+                                     request_id=request_id, payload=req.model_dump(mode="json"))
 
     @app.post("/v1/ingest/url", dependencies=[Depends(require_api_key)], operation_id="ingest_url_legacy")
     @app.post("/v1/ingest-url", dependencies=[Depends(require_api_key)])
@@ -746,6 +756,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         req: IngestUrlRequest,
         async_job: bool = Query(default=False),
         batch_id: str | None = Query(default=None),
+        request_id: str | None = Query(default=None),
     ):
         guide_legacy(req.url, req.intent, req.project_id)
         if async_job and req.intent == "return":
@@ -754,7 +765,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         async def _work():
             return await url_ingest.handle_ingest_url(cfg, gpu_lock, req, cpu_pool=portaria_cpu)
 
-        return await _run_or_enqueue(async_job, batch_id, req.project_id, f"ingest_url:{req.intent}", _work)
+        return await _run_or_enqueue(async_job, batch_id, req.project_id, f"ingest_url:{req.intent}", _work,
+                                     request_id=request_id, payload=req.model_dump(mode="json"))
 
     @app.post("/v1/projects/{project_id}/drive/scan", dependencies=[Depends(require_api_key)])
     async def scan_project_drive(project_id: str, req: DriveScanRequest):
@@ -777,6 +789,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         req: ReaAnalyzeRequest,
         async_job: bool = Query(default=False),
         batch_id: str | None = Query(default=None),
+        request_id: str | None = Query(default=None),
     ):
         try:
             target = transfer.resolve_rea_target(
@@ -792,7 +805,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ref_profiles.bind(cfg, req.project_id, result)
             return result
 
-        return await _run_or_enqueue(async_job, batch_id, req.project_id, "rea_analyze", _work)
+        return await _run_or_enqueue(async_job, batch_id, req.project_id, "rea_analyze", _work,
+                                     request_id=request_id, payload=req.model_dump(mode="json"))
 
     @app.post("/v1/admin/skills/install", dependencies=[Depends(require_api_key),Depends(require_admin)])
     async def install_skill(body: dict):
@@ -970,10 +984,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(409,str(exc)) from exc
 
     @app.post("/v1/projects/{project_id}/visual-qa/capture", dependencies=[Depends(require_api_key)])
-    async def visual_capture(project_id: str, async_job: bool = Query(default=False), batch_id: str | None = Query(default=None),
-                             capture_mode: Literal["full_draft", "direct_checkpoints"] | None = Query(default=None)):
-        return await _run_or_enqueue(async_job, batch_id, project_id, "visual_qa",
-                                     lambda: visual_qa.capture_composition(cfg, gpu_lock, project_id, capture_mode=capture_mode))
+    async def visual_capture(
+        project_id: str,
+        async_job: bool = Query(default=False),
+        batch_id: str | None = Query(default=None),
+        capture_mode: Literal["full_draft", "direct_checkpoints"] | None = Query(default=None),
+        request_id: str | None = Query(default=None),
+    ):
+        _validate_id(project_id)
+        return await _run_or_enqueue(
+            async_job, batch_id, project_id, "visual_qa",
+            lambda: visual_qa.capture_composition(cfg, gpu_lock, project_id, capture_mode=capture_mode),
+            request_id=request_id, payload={"capture_mode": capture_mode},
+        )
 
     @app.get("/v1/projects/{project_id}/approve", dependencies=[Depends(require_api_key)])
     def approval_status(project_id: str):
@@ -991,17 +1014,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         req: RenderRequest,
         async_job: bool = Query(default=False),
         batch_id: str | None = Query(default=None),
+        request_id: str | None = Query(default=None),
     ):
         _validate_id(project_id)
+        request = JobRequest.from_payload(request_id, req.model_dump(mode="json"), batch_id) if async_job else None
+        if existing := job_queue.existing_ticket(project_id, "render", request):
+            return JSONResponse(status_code=202, content=existing)
         expected, visual_alerts = await render_approval.prepare(
             cfg, project_id, quality=req.quality, mode=req.visual_qa_mode,
-            authorized=req.autopilot_authorized, note=req.authorization_note,
+            authorized=req.autopilot_authorized, note=req.authorization_note, defer_capture=async_job,
         )
 
         async def before_dispatch():
             await render_approval.revalidate(cfg, project_id, expected, mode=req.visual_qa_mode)
 
         async def _work():
+            alerts = visual_alerts
+            if async_job and expected and req.visual_qa_mode == "autopilot":
+                _, alerts = await render_approval.revalidate(cfg, project_id, expected, mode=req.visual_qa_mode)
             track = _resolve_within(cfg.m8_studio_data, req.soundtrack_path) if req.soundtrack_path else None
             render_res, final_out, final_sec = await qa_gate.publish_render(
                 cfg, gpu_lock, project_id, output_name=req.output_name, track_path=track,
@@ -1013,12 +1043,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 qa_res = await run_qa(project_id, video_path=final_out)
             return {"render": render_res, "final_mp4": str(final_out), "qa": qa_res,
                     "performance": {"final_copy_or_mix_sec": final_sec},
-                    "visual_qa_alerts": visual_alerts, **(expected or {})}
+                    "visual_qa_alerts": alerts, **(expected or {})}
 
-        if async_job and expected:
-            ticket = job_queue.submit_async(guarded_work(cfg, project_id, _work), project_id=project_id, operation="render",
-                                            batch_id=batch_id, requires_resource=True, initial_progress=expected)
-            return JSONResponse(status_code=202, content={**ticket, **expected})
+        if async_job:
+            ticket = job_queue.submit_async(
+                guarded_work(cfg, project_id, _work), project_id=project_id, operation="render",
+                batch_id=batch_id, requires_resource=True, initial_progress=expected,
+                request=request, ticket_fields=expected,
+            )
+            return JSONResponse(status_code=202, content=ticket)
         return await _run_or_enqueue(async_job, batch_id, project_id, "render", _work)
 
     @app.post("/v1/projects/{project_id}/qa", dependencies=[Depends(require_api_key)])
@@ -1027,6 +1060,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         req: QaRequest,
         async_job: bool = Query(default=False),
         batch_id: str | None = Query(default=None),
+        request_id: str | None = Query(default=None),
     ):
         _validate_id(project_id)
         proj = cfg.projects_dir / project_id
@@ -1035,7 +1069,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         async def _work():
             return await run_qa(project_id, video_path=target, fps=req.fps, ajustar_volume=req.ajustar_volume)
 
-        return await _run_or_enqueue(async_job, batch_id, project_id, "qa", _work)
+        return await _run_or_enqueue(async_job, batch_id, project_id, "qa", _work,
+                                     request_id=request_id, payload=req.model_dump(mode="json"))
 
     # Streamable HTTP MCP endpoint (/mcp)
     app.mount("/mcp", mcp_app)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from functools import wraps
+from functools import partial, wraps
 from inspect import iscoroutinefunction, signature
 from pathlib import Path
 from typing import Any
@@ -17,7 +17,7 @@ from media8_engine import asset_curator, brand_kits, camera_captions, clients, q
 from media8_engine.config import Settings
 from . import edit_presets, rea_series, render_approval
 from media8_engine.gpu_lock import GpuLockManager, inspect_gpu, inspect_runtime_caps
-from media8_engine.job_queue import EngineJobQueue
+from media8_engine.job_queue import EngineJobQueue, JobRequest
 from media8_engine.schemas import IngestUrlRequest
 from media8_engine.storage_guard import guarded_work, mutation
 from media8_engine.drive_api import guide_legacy
@@ -30,7 +30,20 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
     mcp = MCPServer("media8-engine")
     drive = drive or DriveIngestion(settings, job_queue, gpu_lock, portaria_cpu)
 
-    def project_tool(fn):
+    def enqueue(work, *, project_id, operation, request_id, batch_id, payload, needs_resource=True):
+        if job_queue is None:
+            raise HTTPException(503, detail={"code": "job_queue_unavailable"})
+        return job_queue.submit_async(
+            work, project_id=project_id, operation=operation, batch_id=batch_id,
+            requires_resource=needs_resource, request=JobRequest.from_payload(request_id, payload, batch_id),
+        )
+
+    def ticket_json(ticket):
+        return json.dumps({**ticket, "status_url": f"/v1/jobs/{ticket['job_id']}"}, ensure_ascii=False)
+
+    def project_tool(fn=None, *, operation=None):
+        if fn is None:
+            return partial(project_tool, operation=operation)
         params = signature(fn)
 
         def slug(args, kwargs):
@@ -39,6 +52,27 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         if iscoroutinefunction(fn):
             @wraps(fn)
             async def guarded(*args, **kwargs):
+                if operation and kwargs.get("async_job") and (operation != "visual_qa" or kwargs.get("capture")):
+                    bound = params.bind(*args, **kwargs)
+                    bound.apply_defaults()
+                    payload = dict(bound.arguments)
+                    payload.pop("async_job")
+                    request_id = payload.pop("request_id")
+                    batch_id = payload.pop("batch_id")
+                    project_id = payload["project_id"]
+
+                    async def work():
+                        return json.loads(await fn(**payload))
+
+                    try:
+                        ticket = enqueue(
+                            guarded_work(settings, project_id, work),
+                            project_id=project_id, operation=operation, request_id=request_id,
+                            batch_id=batch_id, payload=payload,
+                        )
+                        return ticket_json(ticket)
+                    except HTTPException as exc:
+                        return json.dumps({"status_code": exc.status_code, "detail": exc.detail}, ensure_ascii=False)
                 with mutation(settings, slug(args, kwargs)):
                     return await fn(*args, **kwargs)
         else:
@@ -48,8 +82,11 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
                     return fn(*args, **kwargs)
         return mcp.tool()(guarded)
 
-    @project_tool
-    async def m8_visual_qa_artifacts(project_id:str,capture:bool=False) -> str:
+    @project_tool(operation="visual_qa")
+    async def m8_visual_qa_artifacts(
+        project_id: str, capture: bool = False,
+        async_job: bool = False, request_id: str | None = None, batch_id: str | None = None,
+    ) -> str:
         """Consulta as evidências, ou gera a folha usando a fila do renderer."""
         from . import visual_qa
         artifact = await visual_qa.capture_composition(settings, gpu_lock, project_id) if capture else None
@@ -153,13 +190,16 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         """Mede ruído de fundo (SNR dB), saturação e eco nas fontes em inbox/ ou caminho relativo do projeto."""
         return json.dumps(wave_cutter.run_noise_check(settings, project_id, target_rel), ensure_ascii=False, indent=2)
 
-    @project_tool
+    @project_tool(operation="transcribe")
     async def m8_transcribe_project(
         project_id: str,
         source_rel: str = "hf/assets/cut.mp4",
         language: str = "pt",
         diarize: bool = False,
         align_wave: bool = True,
+        async_job: bool = False,
+        request_id: str | None = None,
+        batch_id: str | None = None,
     ) -> str:
         """Transcreve e alinha palavra-a-palavra no WhisperX GPU (:8770) e opcionalmente mede o início real na onda."""
         proj = settings.projects_dir / project_id
@@ -173,7 +213,7 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         wave_align = None
         if align_wave and (res.get("words") or res.get("segments")) and target.is_file():
             try:
-                wave_align = wave_cutter.run_word_wave_align(settings, project_id, source_rel=source_rel)
+                wave_align = await asyncio.to_thread(wave_cutter.run_word_wave_align, settings, project_id, source_rel=source_rel)
             except Exception as exc:
                 wave_align = {"error": str(exc)}
         return json.dumps(
@@ -189,24 +229,30 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
             indent=2,
         )
 
-    @project_tool
+    @project_tool(operation="wave_cut")
     async def m8_wave_cut_and_grade(
         project_id: str,
         edl_manual: dict[str, Any],
         grade: str | None = None,
         limiar: float | None = None,
+        async_job: bool = False,
+        request_id: str | None = None,
+        batch_id: str | None = None,
     ) -> str:
         """Executa corte na onda (<0,25s), render NVENC (-g 12), color grading e detecção facial YuNet."""
         async with gpu_lock.hold(owner="mcp", service="media8-engine", operation=f"wave_cut:{project_id}"):
-            res = wave_cutter.run_wave_cut(settings, project_id, edl_manual, grade=grade, limiar=limiar)
+            res = await asyncio.to_thread(wave_cutter.run_wave_cut, settings, project_id, edl_manual, grade=grade, limiar=limiar)
         return json.dumps(res, ensure_ascii=False, indent=2)
 
-    @project_tool
+    @project_tool(operation="rea_analyze")
     async def m8_rea_analyze_reference(
         server_path: str = "",
         project_id: str = "",
         rel_path: str = "",
         lang: str = "en",
+        async_job: bool = False,
+        request_id: str | None = None,
+        batch_id: str | None = None,
     ) -> str:
         """Executa engenharia reversa de um vídeo de referência no rea-video (:8785) via server_path ou project_id+rel_path."""
         target = transfer.resolve_rea_target(
@@ -225,19 +271,22 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         """Indexa inbox/ por sha256 e gera contact_sheet.jpg compacta para decisão semântica do agente."""
         return json.dumps(asset_curator.build_contact_sheet(settings, project_id), ensure_ascii=False, indent=2)
 
-    @project_tool
-    def m8_assets_slice_broll(
+    @project_tool(operation="slice_broll")
+    async def m8_assets_slice_broll(
         project_id: str,
         source_rel: str,
         start: float,
         duration: float,
         output_name: str,
+        async_job: bool = False,
+        request_id: str | None = None,
+        batch_id: str | None = None,
     ) -> str:
         """Extrai B-roll contínuo em h264_nvenc para hf/assets/stock/."""
         proj = settings.projects_dir / project_id
         src = (proj / source_rel).resolve() if not Path(source_rel).is_absolute() else Path(source_rel).resolve()
-        res = asset_curator.slice_continuous_broll(
-            settings,
+        res = await asyncio.to_thread(
+            asset_curator.slice_continuous_broll, settings,
             project_id,
             source_path=src,
             start=start,
@@ -246,7 +295,7 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         )
         return json.dumps(res, ensure_ascii=False, indent=2)
 
-    @project_tool
+    @project_tool(operation="cutout")
     async def m8_cutout_25d(
         project_id: str,
         start: float,
@@ -261,6 +310,9 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         fill_holes_max_area: int | None = None,
         profile: Literal["webm-alpha", "prores4444"] = "webm-alpha",
         points: list[dict[str, Any]] | None = None,
+        async_job: bool = False,
+        request_id: str | None = None,
+        batch_id: str | None = None,
     ) -> str:
         """Fatia janela exata do vídeo e envia ao background-remover (:8765) com a seleção de máscara da receita."""
         proj = settings.projects_dir / project_id
@@ -319,14 +371,26 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         async_job: bool = False,
         batch_id: str | None = None,
         retain_intermediate: bool = False,
+        request_id: str | None = None,
     ) -> str:
         """Renderiza no hf-renderer GPU (:9847), aplica mixagem (-14 LUFS) opcional e valida via qa-gate. retain_intermediate=True guarda o render bruto quando houver mixagem. Com async_job=True retorna job_id imediato."""
         from . import visual_qa
-        visual_qa.project(settings, project_id)
         try:
+            if async_job and job_queue is None:
+                raise HTTPException(503, detail={"code": "job_queue_unavailable"})
+            payload = {
+                "quality": quality, "output_name": output_name, "soundtrack_path": soundtrack_path,
+                "run_qa": run_qa, "visual_qa_mode": visual_qa_mode,
+                "autopilot_authorized": autopilot_authorized, "authorization_note": authorization_note,
+                "retain_intermediate": retain_intermediate,
+            }
+            request = JobRequest.from_payload(request_id, payload, batch_id) if async_job else None
+            if async_job and (existing := job_queue.existing_ticket(project_id, "render", request)):
+                return ticket_json(existing)
+            visual_qa.project(settings, project_id)
             expected, alerts = await render_approval.prepare(
                 settings, project_id, quality=quality, mode=visual_qa_mode,
-                authorized=autopilot_authorized, note=authorization_note,
+                authorized=autopilot_authorized, note=authorization_note, defer_capture=async_job,
             )
         except HTTPException as exc:
             return json.dumps({"status_code": exc.status_code, "detail": exc.detail}, ensure_ascii=False)
@@ -335,6 +399,9 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
             await render_approval.revalidate(settings, project_id, expected, mode=visual_qa_mode)
 
         async def _work() -> dict[str, Any]:
+            current_alerts = alerts
+            if async_job and expected and visual_qa_mode == "autopilot":
+                _, current_alerts = await render_approval.revalidate(settings, project_id, expected, mode=visual_qa_mode)
             render_res, final_out, final_sec = await qa_gate.publish_render(
                 settings, gpu_lock, project_id, output_name=output_name,
                 track_path=Path(soundtrack_path) if soundtrack_path else None,
@@ -349,21 +416,36 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
                     qa_res = await asyncio.to_thread(qa_gate.run_portao_qa, settings, project_id, video_path=final_out)
             return {"render": render_res, "final_mp4": str(final_out), "qa": qa_res,
                     "performance": {"final_copy_or_mix_sec": final_sec},
-                    "visual_qa_alerts": alerts, **(expected or {})}
+                    "visual_qa_alerts": current_alerts, **(expected or {})}
 
-        if async_job and job_queue is not None:
-            return json.dumps(
-                {**job_queue.submit_async(
-                    guarded_work(settings, project_id, _work), project_id=project_id, operation="render", batch_id=batch_id,
-                    requires_resource=True, initial_progress=expected,
-                ), **(expected or {})},
-                ensure_ascii=False,
-                indent=2,
-            )
         try:
+            if async_job:
+                ticket = job_queue.submit_async(
+                    guarded_work(settings, project_id, _work), project_id=project_id, operation="render",
+                    batch_id=batch_id, requires_resource=True, initial_progress=expected,
+                    request=request, ticket_fields=expected,
+                )
+                return ticket_json(ticket)
             return json.dumps(await _work(), ensure_ascii=False, indent=2)
         except HTTPException as exc:
             return json.dumps({"status_code": exc.status_code, "detail": exc.detail}, ensure_ascii=False)
+
+    @project_tool(operation="qa")
+    async def m8_qa_project(
+        project_id: str, video_rel: str = "renders/final.mp4", fps: float = 3.0,
+        ajustar_volume: bool | None = None,
+        async_job: bool = False, request_id: str | None = None, batch_id: str | None = None,
+    ) -> str:
+        """Valida um vídeo publicado. Com async_job=True devolve um ticket de job."""
+        root = settings.projects_dir / project_id
+        path = transfer._resolve_strict(root, root / video_rel)
+        if qa_runner is not None:
+            result = await qa_runner(project_id, video_path=path, fps=fps, ajustar_volume=ajustar_volume)
+        else:
+            async with gpu_lock.hold(owner="mcp", service="media8-qa", operation=f"portao:{project_id}"):
+                result = await asyncio.to_thread(qa_gate.run_portao_qa, settings, project_id,
+                                                 video_path=path, fps=fps, ajustar_volume=ajustar_volume)
+        return json.dumps(result, ensure_ascii=False)
 
     @mcp.tool()
     def m8_storage_transition(project_id: str, target_tier: str, keep_renders_in_cold: bool = True) -> str:
@@ -425,6 +507,9 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         normalize_mode: str | None = None,
         normalize: Literal["auto", "off"] = "auto",
         ref_resolution: Literal["720p", "1080p"] = "720p",
+        async_job: bool = False,
+        request_id: str | None = None,
+        batch_id: str | None = None,
     ) -> str:
         """Inspeciona vídeo ou salva mídia via Portaria conforme intent. Use stored_path na receita. normalize='off' preserva os bytes recebidos. ref_resolution controla o perfil save_reference. Para retorno binário use m8 ingest-url --intent return."""
         guide_legacy(url, intent, project_id)
@@ -445,6 +530,19 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
             normalize=normalize,
             ref_resolution=ref_resolution,
         )
+        if async_job and intent != "inspect":
+            async def work():
+                return await url_ingest.handle_ingest_url(settings, gpu_lock, req, cpu_pool=portaria_cpu)
+
+            try:
+                ticket = enqueue(
+                    guarded_work(settings, project_id, work) if intent == "rea_analyze" else work,
+                    project_id=project_id, operation=f"ingest_url:{intent}", request_id=request_id,
+                    batch_id=batch_id, payload=req.model_dump(mode="json"), needs_resource=intent == "rea_analyze",
+                )
+                return ticket_json(ticket)
+            except HTTPException as exc:
+                return json.dumps({"status_code": exc.status_code, "detail": exc.detail}, ensure_ascii=False)
         if intent == "rea_analyze":
             with mutation(settings, project_id):
                 res = await url_ingest.handle_ingest_url(settings, gpu_lock, req, cpu_pool=portaria_cpu)
