@@ -186,3 +186,11 @@ Transporte Streamable HTTP em `/mcp/`. Configure o Bearer da engine no cliente q
 | `m8_batch_status` | `batch_id` | Consulta resumo consolidado de um lote (`batch_id`) com totais e itens individuais. |
 | `m8_job_cancel` | `job_id` | Solicita cancelamento de um job. |
 | `m8_batch_cancel` | `batch_id` | Solicita cancelamento de um lote. |
+
+## Catálogo de projetos e fila genérica
+
+`GET /v1/projects` aceita `tier=all|hot|warm|cold` (padrão `all`) e `include_sizes=true|false` (padrão `true`). HOT consulta apenas o volume local. Sem tamanhos, `sizes_included=false` e `total_mb` e `breakdown_mb` são nulos. A resposta mantém `project_id`, `tier`, `path`, `backend`, `has_hf_index` e `studio_url`. Quando aplicável, `sizes_partial` e `unreadable_entries` identificam falhas nas leituras de metadados. Se o catálogo S3 estiver indisponível, o envelope HTTP 200 contém `degraded=true`, `unavailable_tiers=["WARM","COLD"]` e um aviso sanitizado em `storage_warning`.
+
+As rotas de transcrição, corte na onda, recorte de B-roll, cutout, REA individual, captura Visual QA, render, QA e as duas rotas de ingestão URL aceitam `async_job=true&request_id=<id>` e `batch_id` opcional. O ID aceita 1 a 128 caracteres ASCII alfanuméricos ou `_.-`. O mesmo ID para projeto, operação, payload validado e lote recupera o ticket. Um payload ou lote divergente devolve `HTTP 409` com `detail.code=request_conflict`. `async_job=false` conserva a resposta síncrona. `intent=return` mantém o streaming e rejeita a fila.
+
+No MCP, `m8_transcribe_project`, `m8_wave_cut_and_grade`, `m8_assets_slice_broll`, `m8_cutout_25d`, `m8_rea_analyze_reference`, `m8_visual_qa_artifacts(capture=True)`, `m8_ingest_url` (REA e save), `m8_qa_project` e `m8_render_and_qa` aceitam `async_job=True`, `request_id` e `batch_id`. O ticket traz `job_id`, `status` e `status_url`. Consulte `m8_job_status` e cancele com `m8_job_cancel`. Um cutout concluído ainda pode retornar `mask_review_required` no resultado do job.

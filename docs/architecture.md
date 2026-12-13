@@ -60,3 +60,9 @@ O `ref-profile` de série usa `scope: series`, um manifesto ordenado e um único
 ## Autorização da entrega
 
 Em `review`, o editor aprova no chat a composição que revisou no Studio. A engine registra o aval por projeto, revisão e SHA-256 da entrada renderizável. A prévia e a captura de QA permanecem acessíveis. A entrega exige o aval no backend e o scheduler verifica a identidade novamente imediatamente antes do despacho. O `autopilot` exige autorização expressa e Visual QA válido para o hash atual. O renderer recebe credenciais apenas da engine. [Plano 011](implementations/plano-011-semver-autoupdate-e-trava-aprovacao.md)
+
+## Catálogo e fila de admissão
+
+O catálogo percorre cada projeto HOT uma vez para acumular os tamanhos. As consultas leves usam somente metadados de catálogo e a presença do índice do Studio. A leitura de catálogo S3 tem política de tempo própria e pode entrar em degradação explícita sem bloquear o acesso a HOT. Transições e GC continuam usando a política normal do storage.
+
+A fila registra atomicamente o job e o vínculo de idempotência no SQLite, com ticket estável em reenvios. As tarefas continuam em memória e a inicialização identifica as que ficaram órfãs após um restart. Job e scheduler têm papéis distintos. O job guarda o acompanhamento, enquanto o scheduler decide a admissão e a exclusão entre operações de GPU. A CLI aguarda com GETs curtos. As ferramentas MCP podem devolver imediatamente o ticket e deixar o acompanhamento fora da chamada de submissão. [Contrato de catálogo e fila](api-and-mcp.md#catálogo-de-projetos-e-fila-genérica) · [Plano 017](implementations/plano-017-resiliencia-listagem-e-async-padrao.md)
