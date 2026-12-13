@@ -391,8 +391,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # ---------------- Projects & Storage Manager ----------------
 
     @app.get("/v1/projects", dependencies=[Depends(require_api_key)])
-    def list_projects():
-        return {"projects": storage_manager.list_all_projects(cfg)}
+    def list_projects(
+        tier: Literal["all", "hot", "warm", "cold"] = "all",
+        include_sizes: bool = True,
+    ):
+        return storage_manager.project_catalog(cfg, tier=tier, include_sizes=include_sizes)
 
     @app.post("/v1/projects/{project_id}/init", dependencies=[Depends(require_api_key)])
     def init_project(project_id: str):

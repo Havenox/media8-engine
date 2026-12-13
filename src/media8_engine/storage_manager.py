@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
+import stat
 import time
 import uuid
 from datetime import datetime, timezone
@@ -58,7 +60,7 @@ def _is_s3_backend(settings: Settings) -> bool:
     raise ValueError(f"storage_backend inválido: {settings.storage_backend!r} (esperado 'local-ssd' ou 's3')")
 
 
-def _create_s3_client(settings: Settings) -> Any:
+def _create_s3_client(settings: Settings, *, catalog_only: bool = False) -> Any:
     endpoint = settings.s3_endpoint.strip()
     access_key = settings.s3_access_key.strip()
     secret_key = settings.s3_secret_key.strip()
@@ -72,10 +74,12 @@ def _create_s3_client(settings: Settings) -> Any:
     import boto3
     from botocore.config import Config
 
+    catalog_options = {"connect_timeout": 5, "read_timeout": 10} if catalog_only else {}
     cfg = Config(
+        **catalog_options,
         signature_version="s3v4",
         s3={"addressing_style": "path" if settings.s3_force_path_style else "virtual"},
-        retries={"max_attempts": 5, "mode": "standard"},
+        retries={"max_attempts": 1 if catalog_only else 5, "mode": "standard"},
     )
     return boto3.client(
         "s3",
@@ -249,40 +253,162 @@ def _s3_status_from_objects(
     }
 
 
-def list_all_projects(settings: Settings, *, s3_client: Any | None = None) -> list[dict[str, Any]]:
-    out: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    if settings.projects_dir.is_dir():
-        for d in sorted(settings.projects_dir.iterdir()):
-            if d.is_dir() and not d.name.startswith("."):
-                out.append(project_storage_status(settings, d.name, located=("HOT", d, "local")))
-                seen.add(d.name)
-
-    if _is_s3_backend(settings):
-        client = s3_client or _create_s3_client(settings)
-        service = StorageV2(settings, client)
-        for record in service.catalog.active():
-            if record["slug"] not in seen:
-                out.append(_v2_status(service, record))
-                seen.add(record["slug"])
-        for tier in ("WARM", "COLD"):
-            bucket = _s3_bucket_for_tier(settings, tier)  # type: ignore[arg-type]
-            for pid in _s3_list_project_prefixes(client, bucket):
-                if pid in seen or pid == "v2":
-                    continue
-                objs = _s3_list_objects(client, bucket, f"{pid}/")
-                if objs:
-                    out.append(_s3_status_from_objects(settings, pid, tier, bucket, objs))  # type: ignore[arg-type]
-                    seen.add(pid)
-
-    for tier, root in (("WARM", settings.archive_warm_dir), ("COLD", settings.archive_cold_dir)):
-        if not root.is_dir():
+def _local_project_dirs(root: Path):
+    try:
+        with os.scandir(root) as entries:
+            candidates = sorted(entries, key=lambda entry: entry.name)
+    except OSError:
+        return
+    for entry in candidates:
+        try:
+            if not entry.name.startswith(".") and entry.is_dir():
+                yield Path(entry.path)
+        except OSError:
             continue
-        for d in sorted(root.iterdir()):
-            if d.is_dir() and not d.name.startswith(".") and d.name not in seen:
-                out.append(project_storage_status(settings, d.name, located=(tier, d, "local")))  # type: ignore[arg-type]
-                seen.add(d.name)
-    return out
+
+
+def _local_project_status(settings, project_id, tier, root, *, include_sizes):
+    sums = dict.fromkeys(_ALL_SUBDIRS, 0)
+    total = 0
+    unreadable = set()
+    index_parts = ("hf", "index.html")
+    has_index = False
+
+    if include_sizes:
+        pending = [(root, (), None)]
+        while pending:
+            directory, parents, scoped_alias = pending.pop()
+            try:
+                with os.scandir(directory) as entries:
+                    for entry in entries:
+                        parts = (*parents, entry.name)
+                        try:
+                            metadata = entry.stat(follow_symlinks=False)
+                            symbolic = stat.S_ISLNK(metadata.st_mode)
+                            if symbolic:
+                                metadata = entry.stat()
+                            if stat.S_ISDIR(metadata.st_mode):
+                                if not symbolic:
+                                    pending.append((entry.path, parts, scoped_alias))
+                                elif parts == ("hf", "renders"):
+                                    pending.append((entry.path, parts, "renders"))
+                                elif len(parts) == 1 and parts[0] in sums:
+                                    pending.append((entry.path, parts, parts[0]))
+                            if not stat.S_ISREG(metadata.st_mode):
+                                continue
+                        except OSError:
+                            unreadable.add(parts)
+                            continue
+                        if parts == index_parts:
+                            has_index = True
+                        # Independent legacy breakdowns followed a symlink at their scope root.
+                        if scoped_alias is None:
+                            total += metadata.st_size
+                        scope = scoped_alias or (parts[0] if len(parts) > 1 else None)
+                        if scope in sums:
+                            sums[scope] += metadata.st_size
+                        if scope == "hf" and len(parts) > 2 and parts[:2] == ("hf", "renders"):
+                            sums["renders"] += metadata.st_size
+            except OSError:
+                unreadable.add(parents)
+    else:
+        try:
+            has_index = stat.S_ISREG((root / "hf" / "index.html").stat().st_mode)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            unreadable.add(index_parts)
+
+    item = {
+        "project_id": project_id, "tier": tier, "path": str(root),
+        "backend": "local-ssd" if tier == "HOT" or not _is_s3_backend(settings) else settings.storage_backend,
+        "has_hf_index": has_index,
+        "studio_url": f"{settings.hf_studio_url.rstrip('/')}/#project/{project_id}" if tier == "HOT" and has_index else None,
+    }
+    if include_sizes:
+        item.update(total_mb=round(total / (1024 * 1024), 2),
+                    breakdown_mb={key: round(size / (1024 * 1024), 2) for key, size in sums.items()})
+    else:
+        item.update(total_mb=None, breakdown_mb=None, sizes_included=False)
+    if unreadable:
+        item.update(sizes_partial=include_sizes, unreadable_entries=len(unreadable))
+    return item
+
+
+def _remote_projects(settings, client, seen, tier, include_sizes):
+    output = []
+    service = StorageV2(settings, client)
+    for record in service.catalog.active():
+        slug = record["slug"]
+        if slug not in seen:
+            if tier in ("all", record["tier"].lower()):
+                output.append(_v2_status(service, record, include_sizes=include_sizes))
+            seen.add(slug)
+    for remote_tier in ("WARM", "COLD"):
+        if tier == "warm" and remote_tier == "COLD":
+            break
+        bucket = _s3_bucket_for_tier(settings, remote_tier)
+        for slug in _s3_list_project_prefixes(client, bucket):
+            if slug in seen or slug == "v2":
+                continue
+            if tier in ("all", remote_tier.lower()):
+                if include_sizes:
+                    objects = _s3_list_objects(client, bucket, f"{slug}/")
+                    if not objects:
+                        continue
+                    item = _s3_status_from_objects(settings, slug, remote_tier, bucket, objects)
+                else:
+                    key = f"{slug}/hf/index.html"
+                    page = client.list_objects_v2(Bucket=bucket, Prefix=key, MaxKeys=1)
+                    item = {
+                        "project_id": slug, "tier": remote_tier, "path": f"s3://{bucket}/{slug}",
+                        "backend": "s3", "studio_url": None,
+                        "has_hf_index": any(obj["Key"] == key for obj in page.get("Contents", [])),
+                        "sizes_included": False, "total_mb": None, "breakdown_mb": None,
+                    }
+                output.append(item)
+            seen.add(slug)
+    return output
+
+
+def project_catalog(settings: Settings, *, tier: Literal["all", "hot", "warm", "cold"] = "all",
+                    include_sizes: bool = True, s3_client: Any | None = None,
+                    allow_degraded: bool = True) -> dict[str, Any]:
+    from botocore.exceptions import BotoCoreError, ClientError
+
+    hot = list(_local_project_dirs(settings.projects_dir))
+    seen = {path.name for path in hot}
+    projects = []
+    if tier in ("all", "hot"):
+        projects.extend(_local_project_status(settings, path.name, "HOT", path, include_sizes=include_sizes)
+                        for path in hot)
+    response = {"projects": projects}
+    if tier == "hot":
+        return response
+    if _is_s3_backend(settings):
+        remote_seen = seen.copy()
+        try:
+            client = s3_client or _create_s3_client(settings, catalog_only=True)
+            remote = _remote_projects(settings, client, remote_seen, tier, include_sizes)
+        except (BotoCoreError, ClientError, OSError, RuntimeError):
+            if not allow_degraded:
+                raise
+            response.update(degraded=True, unavailable_tiers=["WARM", "COLD"],
+                            storage_warning="Catálogo S3 indisponível. A listagem contém apenas projetos locais.")
+        else:
+            projects.extend(remote)
+            seen = remote_seen
+    for local_tier, root in (("WARM", settings.archive_warm_dir), ("COLD", settings.archive_cold_dir)):
+        for path in _local_project_dirs(root):
+            if path.name not in seen:
+                if tier in ("all", local_tier.lower()):
+                    projects.append(_local_project_status(settings, path.name, local_tier, path, include_sizes=include_sizes))
+                seen.add(path.name)
+    return response
+
+
+def list_all_projects(settings: Settings, *, s3_client: Any | None = None) -> list[dict[str, Any]]:
+    return project_catalog(settings, s3_client=s3_client, allow_degraded=False)["projects"]
 
 
 def project_storage_status(
@@ -309,38 +435,22 @@ def project_storage_status(
         return _s3_status_from_objects(settings, project_id, tier, bucket, objects)
 
     assert root is not None
-    inbox_b = _dir_size_bytes(root / "inbox")
-    derived_b = _dir_size_bytes(root / "derived")
-    recipe_b = _dir_size_bytes(root / "recipe")
-    hf_b = _dir_size_bytes(root / "hf")
-    renders_b = _dir_size_bytes(root / "renders") + _dir_size_bytes(root / "hf" / "renders")
-    total_b = _dir_size_bytes(root)
-    return {
-        "project_id": project_id,
-        "tier": tier,
-        "path": str(root),
-        "backend": "local-ssd" if tier == "HOT" or not _is_s3_backend(settings) else settings.storage_backend,
-        "total_mb": round(total_b / (1024 * 1024), 2),
-        "breakdown_mb": {
-            "inbox": round(inbox_b / (1024 * 1024), 2),
-            "derived": round(derived_b / (1024 * 1024), 2),
-            "recipe": round(recipe_b / (1024 * 1024), 2),
-            "hf": round(hf_b / (1024 * 1024), 2),
-            "renders": round(renders_b / (1024 * 1024), 2),
-        },
-        "has_hf_index": (root / "hf" / "index.html").is_file(),
-        "studio_url": (
-            f"{settings.hf_studio_url.rstrip('/')}/#project/{project_id}"
-            if tier == "HOT" and (root / "hf" / "index.html").is_file()
-            else None
-        ),
-    }
+    return _local_project_status(settings, project_id, tier, root, include_sizes=True)
 
 
-def _v2_status(service, record):
+def _v2_status(service, record, *, include_sizes=True):
     manifest = service.manifest(record)
     bucket = service.bucket(record["tier"])
     root = v2_prefix(record["slug"], record["snapshot_id"], record["tier"])
+    if not include_sizes:
+        return {
+            "project_id": record["slug"], "tier": record["tier"], "backend": "s3",
+            "path": f"s3://{bucket}/{root.rstrip('/')}", "storage_format": "v2",
+            "generation_id": record["snapshot_id"], "studio_url": None,
+            "has_hf_index": any(e["type"] == "file" and e["path"] == "hf/index.html"
+                                for e in manifest["entries"]),
+            "sizes_included": False, "total_mb": None, "breakdown_mb": None,
+        }
     logical = [{"Key": record["slug"] + "/" + e["path"], "Size": e["size"]}
                for e in manifest["entries"] if e["type"] == "file"]
     result = _s3_status_from_objects(service.settings, record["slug"], record["tier"], bucket, logical)
