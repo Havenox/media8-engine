@@ -499,3 +499,65 @@ def test_voice_brand_kit_phonetic_glossary_stories_dubbing_and_captures(
         assert comp.status_code == 200
         rew = client.post("/v1/voice/personality/rewrite", json={"profile_id": "p-clone", "text": "Bora lá"})
         assert rew.status_code == 200 and rew.json()["text"].startswith("[persona]")
+
+
+def test_transcribe_standalone_audio_routes_through_whisperx_lane(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path))
+        if request.url.path.startswith("/v1/gpu-session/") and request.method == "POST":
+            return httpx.Response(200, json={"opened": True})
+        if request.url.path.startswith("/v1/gpu-session/") and request.method == "DELETE":
+            return httpx.Response(200, json={"worker_exited": True})
+        if request.url.path == "/v1/transcribe" and request.method == "POST":
+            return httpx.Response(200, json={"job_id": "wx-1"})
+        if request.url.path == "/v1/jobs/wx-1" and request.method == "GET":
+            return httpx.Response(
+                200,
+                json={
+                    "status": "completed",
+                    "result": {
+                        "text": "Olá do WhisperX",
+                        "language": "pt",
+                        "segments": [
+                            {
+                                "start": 0.0,
+                                "end": 1.2,
+                                "text": "Olá do WhisperX",
+                                "words": [{"word": "Olá", "start": 0.0, "end": 0.3, "score": 0.99}],
+                            }
+                        ],
+                    },
+                },
+            )
+        if request.url.path == "/v1/jobs/wx-1" and request.method == "DELETE":
+            return httpx.Response(200, json={"deleted": True})
+        return httpx.Response(404, json={"detail": request.url.path})
+
+    orig_client = httpx.AsyncClient
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr("media8_engine.clients.httpx.AsyncClient", lambda *a, **kw: orig_client(*a, **{**kw, "transport": transport}))
+
+    cfg = Settings(
+        m8_studio_data=tmp_path / "studio",
+        jobs_dir=tmp_path / "jobs",
+        state_dir=tmp_path / "state",
+        whisperx_url="http://whisperx:8770",
+        whisperx_gpu_idle_sec=0.1,
+    )
+    with TestClient(create_app(cfg)) as client:
+        r = client.post(
+            "/v1/transcribe/audio",
+            files={"file": ("clip.wav", _make_wav_bytes(), "audio/wav")},
+            data={"language": "pt", "align": "true", "caller": "m8-voicebox-ui"},
+        )
+        assert r.status_code == 200, r.text
+        data = r.json()
+        assert data["engine"] == "m8-whisperx"
+        assert data["text"] == "Olá do WhisperX"
+        assert data["segments"][0]["words"][0]["word"] == "Olá"
+        assert any(p == "/v1/transcribe" for _, p in calls)
+        assert any(m == "DELETE" and p == "/v1/jobs/wx-1" for m, p in calls)

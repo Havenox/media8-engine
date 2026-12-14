@@ -48,6 +48,7 @@ Desde a `1.4.0`, as rotas de tier e os comandos atuais aceitam projetos S3 v1 e 
 | `POST` | `/v1/projects/{project_id}/noise-check` | Mede ruído nas fontes. | API |
 | `POST` | `/v1/projects/{project_id}/wave-cut` | Processa cortes na onda e prepara vídeo. | API |
 | `POST` | `/v1/projects/{project_id}/transcribe` | Transcreve e alinha palavras pelo WhisperX. | API |
+| `POST` | `/v1/transcribe/audio` | Transcrição avulsa via satélite WhisperX sob `ResidentGpuLane` (usado pelo `m8-voicebox` UI e clientes standalone). | API |
 | `GET` | `/v1/projects/{project_id}/words` | Entrega palavras, timestamps e cortes. | API |
 | `POST` | `/v1/projects/{project_id}/word-timing` | Ajusta timestamps à forma de onda. | API |
 | `POST` | `/v1/projects/{project_id}/assets/index` | Indexa os assets por SHA-256. | API |

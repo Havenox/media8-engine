@@ -177,10 +177,7 @@ class WhisperxSession:
             self.client = httpx.AsyncClient(timeout=15.0, headers=self.headers)
             await self.stop()
 
-    async def transcribe(self, *, server_path: Path, language: str = "pt", model: str = "large-v3-turbo",
-                         diarize: bool = False, align: bool = True) -> dict[str, Any]:
-        from .job_queue import current_job
-
+    async def _ensure_session(self) -> tuple[httpx.AsyncClient, dict[str, str]]:
         if self.client is None:
             self.session_id = uuid.uuid4().hex
             pending = self.session_state.with_suffix(".tmp")
@@ -189,41 +186,80 @@ class WhisperxSession:
             self.client = httpx.AsyncClient(timeout=15.0, headers=self.headers)
             opened = await self.client.post(f"{self.base}/v1/gpu-session/{self.session_id}")
             opened.raise_for_status()
-        client = self.client
-        headers = {"X-GPU-Session": self.session_id}
+        return self.client, {"X-GPU-Session": self.session_id}
+
+    async def _poll_job(self, client: httpx.AsyncClient, job_id: str) -> dict[str, Any]:
+        from .job_queue import current_job
+
+        execution = current_job.get()
+        if execution is not None:
+            execution.record_remote_job(job_id)
+        job_url = f"{self.base}/v1/jobs/{job_id}"
+        previous_stage = None
+        while True:
+            response = await client.get(job_url)
+            response.raise_for_status()
+            job = response.json()
+            stage = job.get("stage")
+            if stage != previous_stage and stage in {"queued", "audio_prep", "asr_transcribe", "wav2vec2_align", "pyannote_diarize"}:
+                report_job_stage(f"whisperx:{stage}")
+                previous_stage = stage
+            if job["status"] not in ("queued", "running"):
+                break
+            if execution is not None:
+                execution.checkpoint()
+            await asyncio.sleep(0.15)
+        if job["status"] != "completed":
+            raise RuntimeError(job.get("error") or "WhisperX não concluiu a transcrição")
+        result = job["result"]
+        try:
+            deletion = await client.delete(job_url, timeout=2.0)
+            result.setdefault("performance", {})["purge_deferred"] = not deletion.is_success
+        except httpx.HTTPError:
+            result.setdefault("performance", {})["purge_deferred"] = True
+        return {"job_id": job_id, **result}
+
+    async def transcribe(self, *, server_path: Path, language: str = "pt", model: str = "large-v3-turbo",
+                         diarize: bool = False, align: bool = True) -> dict[str, Any]:
+        client, headers = await self._ensure_session()
         payload = {"server_path": str(server_path), "language": language, "model": model,
                    "diarize": diarize, "align": align, "vad_method": "silero"}
         async with asyncio.timeout(self.timeout_sec):
             response = await client.post(f"{self.base}/v1/transcribe-json?wait=false", json=payload, headers=headers)
             response.raise_for_status()
-            job_id = response.json()["job_id"]
-            execution = current_job.get()
-            if execution is not None:
-                execution.record_remote_job(job_id)
-            job_url = f"{self.base}/v1/jobs/{job_id}"
-            previous_stage = None
-            while True:
-                response = await client.get(job_url)
-                response.raise_for_status()
-                job = response.json()
-                stage = job.get("stage")
-                if stage != previous_stage and stage in {"queued", "audio_prep", "asr_transcribe", "wav2vec2_align", "pyannote_diarize"}:
-                    report_job_stage(f"whisperx:{stage}")
-                    previous_stage = stage
-                if job["status"] not in ("queued", "running"):
-                    break
-                if execution is not None:
-                    execution.checkpoint()
-                await asyncio.sleep(0.15)
-            if job["status"] != "completed":
-                raise RuntimeError(job.get("error") or "WhisperX não concluiu a transcrição")
-            result = job["result"]
-            try:
-                deletion = await client.delete(job_url, timeout=2.0)
-                result.setdefault("performance", {})["purge_deferred"] = not deletion.is_success
-            except httpx.HTTPError:
-                result.setdefault("performance", {})["purge_deferred"] = True
-            return {"job_id": job_id, **result}
+            return await self._poll_job(client, response.json()["job_id"])
+
+    async def transcribe_bytes(
+        self,
+        *,
+        filename: str,
+        audio_bytes: bytes,
+        language: str | None = None,
+        model: str = "large-v3-turbo",
+        diarize: bool = False,
+        align: bool = True,
+    ) -> dict[str, Any]:
+        import json as _json
+
+        client, headers = await self._ensure_session()
+        cfg_payload: dict[str, Any] = {
+            "model": model,
+            "diarize": diarize,
+            "align": align,
+            "vad_method": "silero",
+        }
+        if language and language.strip().lower() != "auto":
+            cfg_payload["language"] = language.strip()
+        async with asyncio.timeout(self.timeout_sec):
+            response = await client.post(
+                f"{self.base}/v1/transcribe?wait=false",
+                data={"config": _json.dumps(cfg_payload)},
+                files={"file": (filename or "audio.wav", audio_bytes, "application/octet-stream")},
+                headers=headers,
+                timeout=60.0,
+            )
+            response.raise_for_status()
+            return await self._poll_job(client, response.json()["job_id"])
 
     async def stop(self) -> dict[str, Any]:
         if self.client is None:

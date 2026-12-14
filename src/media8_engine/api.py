@@ -10,11 +10,11 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Awaitable, Callable, Literal
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, status
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.routing import APIRoute
-from starlette.datastructures import UploadFile
+from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from media8_engine import media_portaria
 from media8_engine import (
@@ -513,7 +513,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         with media_staging.handle_disk_full():
             async with Request(request.scope, guarded_receive).form() as form:
                 file = form.get("file")
-                if not isinstance(file, UploadFile):
+                if not isinstance(file, StarletteUploadFile):
                     raise HTTPException(422, detail=[{"loc": ["body", "file"], "msg": "Envie um arquivo multipart."}])
                 return await transfer.stream_upload_multipart(
                     cfg, project_id, file, target=target, subdir=subdir, overwrite=overwrite,
@@ -659,6 +659,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         return await _run_or_enqueue(async_job, batch_id, project_id, "transcribe", _work,
                                      request_id=request_id, payload=req.model_dump(mode="json"))
+
+    @app.post("/v1/transcribe/audio", dependencies=[Depends(require_api_key)])
+    async def transcribe_standalone_audio(
+        file: UploadFile = File(...),
+        language: str | None = Form(default=None),
+        model: str = Form(default="large-v3-turbo"),
+        align: bool = Form(default=True),
+        diarize: bool = Form(default=False),
+        caller: str = Form(default="m8-voicebox-ui"),
+    ):
+        """Transcrição avulsa via satélite WhisperX sob ResidentGpuLane (ex.: m8-voicebox UI)."""
+        raw = await file.read()
+        if not raw:
+            raise HTTPException(status_code=400, detail="Arquivo de áudio vazio.")
+        eff_lang = None if not language or language.strip().lower() == "auto" else language.strip()
+        key = (model, eff_lang or "auto", bool(align), bool(diarize))
+        res = await whisper_lane.submit(
+            lambda: whisperx.transcribe_bytes(
+                filename=file.filename or "audio.wav",
+                audio_bytes=raw,
+                language=eff_lang,
+                model=model,
+                diarize=diarize,
+                align=align,
+            ),
+            cache_key=key,
+        )
+        return {"engine": "m8-whisperx", "caller": caller, **res}
 
     @app.get("/v1/projects/{project_id}/words", dependencies=[Depends(require_api_key)])
     def get_project_words(
