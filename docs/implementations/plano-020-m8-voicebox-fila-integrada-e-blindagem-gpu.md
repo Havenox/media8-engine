@@ -58,4 +58,4 @@
 - [Plano 020 — Especificação](../plans/020-m8-voicebox-fila-integrada-e-blindagem-gpu.md)
 - [API REST e Gateway MCP](../api-and-mcp.md)
 - [Estudo de Caso 019 — Satélite `m8-voicebox`](plano-019-satelite-m8-voicebox.md)
-- [Ficha Operacional `m8-voicebox` (`Havenox-PC`)](../../../Havenox-PC/servicos/m8-voicebox.md)
+- [Ficha Operacional `m8-voicebox` (`Havenox-PC`)](../../../../Havenox-PC/servicos/m8-voicebox.md)
