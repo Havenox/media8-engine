@@ -98,6 +98,7 @@ async def probe_satellites(settings: Settings) -> dict[str, Any]:
         "hf_studio": (settings.hf_studio_health_url or settings.hf_studio_url, {}),
         "hf_renderer": (settings.hf_renderer_url, {}),
         "downloader": (settings.downloader_url, _headers(api_key=settings.downloader_api_key)),
+        "voicebox": (settings.voicebox_url, _headers(api_key=settings.voicebox_api_key)),
     }
     out: dict[str, Any] = {}
     async with httpx.AsyncClient(timeout=3.0) as client:

@@ -52,6 +52,9 @@ from media8_engine.scheduler import ResourceScheduler
 from media8_engine.storage_format import StorageIntegrityError
 from media8_engine.storage_guard import StorageConflict, guarded_work, mutation
 from media8_engine.storage_v2 import StorageV2
+from media8_engine.voicebox_api import create_voicebox_router
+from media8_engine.voicebox_client import VoiceboxSession
+from media8_engine.voicebox_service import VoiceboxService
 from media8_engine.schemas import (
     BrandKitCreateRequest,
     BrandKitEvolveRequest,
@@ -119,12 +122,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         webgl_extra_vram_mb=cfg.scheduler_webgl_extra_vram_mb,
         webgl_extra_ram_mb=cfg.scheduler_webgl_extra_ram_mb,
         webgl_timeout_sec=cfg.scheduler_webgl_timeout_sec,
+        voicebox_vram_mb=cfg.scheduler_voicebox_vram_mb,
+        voicebox_ram_mb=cfg.scheduler_voicebox_ram_mb,
     )
     job_queue = EngineJobQueue(cfg.state_dir)
     portao = qa_gate.PortaoWorker(cfg)
     qa_lane = ResidentGpuLane(gpu_lock, "media8-qa", cfg.qa_worker_idle_sec, portao.stop)
     whisperx = clients.WhisperxSession(cfg)
     whisper_lane = ResidentGpuLane(gpu_lock, "whisperx", cfg.whisperx_gpu_idle_sec, whisperx.stop)
+    voicebox_sess = VoiceboxSession(cfg, gpu_lock)
+    voicebox_lane = ResidentGpuLane(gpu_lock, "m8-voicebox", cfg.voicebox_gpu_idle_sec, voicebox_sess.stop)
 
     async def run_qa(project_id, **options):
         return await qa_lane.submit(lambda: portao.run(project_id, **options))
@@ -136,8 +143,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     portaria_cpu = asyncio.Semaphore(cfg.media_portaria_cpu_slots)
     drive = DriveIngestion(cfg, job_queue, gpu_lock, portaria_cpu)
+    voicebox_service = VoiceboxService(
+        cfg,
+        gpu_lock,
+        voicebox_lane,
+        portaria_cpu,
+        voicebox_sess,
+        run_transcription=run_transcription,
+    )
     mcp_srv = create_mcp_server(cfg, gpu_lock, job_queue=job_queue, portaria_cpu=portaria_cpu,
-                               run_qa=run_qa, run_transcription=run_transcription, drive=drive)
+                               run_qa=run_qa, run_transcription=run_transcription, drive=drive,
+                               voicebox_service=voicebox_service)
     mcp_app = mcp_srv.streamable_http_app(
         streamable_http_path="/",
         json_response=True,
@@ -151,6 +167,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         from media8_engine.rea_waves import reconcile_audio
 
         await whisperx.recover()
+        await voicebox_sess.recover()
         await ref_profiles.reconcile_remote(cfg, gpu_lock)
         await reconcile_audio(cfg, gpu_lock)
         try:
@@ -158,7 +175,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 yield
         finally:
             await job_queue.shutdown()
-            await asyncio.gather(qa_lane.close(), whisper_lane.close())
+            await asyncio.gather(qa_lane.close(), whisper_lane.close(), voicebox_lane.close())
 
     app = FastAPI(
         title="Media8 Engine — Orchestrator, Scene Builder, QA OCR GPU & MCP Gateway",
@@ -1089,7 +1106,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return await _run_or_enqueue(async_job, batch_id, project_id, "qa", _work,
                                      request_id=request_id, payload=req.model_dump(mode="json"))
 
-    # Streamable HTTP MCP endpoint (/mcp)
+    # Streamable HTTP MCP endpoint (/mcp) and Voicebox satellite router (/v1/voice/*)
+    app.include_router(
+        create_voicebox_router(
+            voicebox_service,
+            require_api_key=require_api_key,
+            require_admin=require_admin,
+            run_or_enqueue=_run_or_enqueue,
+        )
+    )
     app.mount("/mcp", mcp_app)
     return app
 

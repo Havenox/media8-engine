@@ -78,6 +78,77 @@ def resolve_brand_kit(settings: Settings, proj_dir: Path, brand_kit_id: str | No
     return merged
 
 
+def apply_phonetic_glossary(text: str, glossary: dict[str, Any] | None) -> str:
+    """Apply phonetic pronunciation substitutions (longest-key-first, safe word boundaries)."""
+    if not text or not isinstance(glossary, dict) or not glossary:
+        return text
+    import re as _re
+
+    out = text
+    for raw_key in sorted((str(k) for k in glossary if k and glossary.get(k) is not None), key=len, reverse=True):
+        val = str(glossary[raw_key])
+        esc = _re.escape(raw_key)
+        if raw_key[0].isalnum() and raw_key[-1].isalnum():
+            pattern = _re.compile(rf"(?<!\w){esc}(?!\w)", flags=_re.IGNORECASE)
+        else:
+            pattern = _re.compile(esc, flags=_re.IGNORECASE)
+        out = pattern.sub(lambda _m, rep=val: rep, out)
+    return out
+
+
+def resolve_voice_config(
+    settings: Settings,
+    *,
+    proj_dir: Path | None = None,
+    brand_kit_id: str | None = None,
+) -> dict[str, Any]:
+    """Resolve Voicebox configuration block from Brand-Kit (v2 or legacy) and project overrides."""
+    kit_id = (brand_kit_id or "").strip() or None
+    if not kit_id and proj_dir is not None:
+        for rel in ("recipe/brand-kit.json", "recipe/project.json"):
+            cand = proj_dir / rel
+            if cand.is_file():
+                try:
+                    raw = json.loads(cand.read_text(encoding="utf-8"))
+                    if isinstance(raw, dict):
+                        cid = raw.get("brand_kit_id") or raw.get("id")
+                        if isinstance(cid, str) and cid.strip():
+                            kit_id = cid.strip()
+                            break
+                except Exception:
+                    pass
+
+    voice_cfg: dict[str, Any] = {}
+    if kit_id:
+        from media8_engine import edit_presets as _ep
+
+        try:
+            canon = _ep.get(settings.library_dir, kit_id, "Brand-Kit")
+        except Exception:
+            canon = None
+        if isinstance(canon, dict):
+            if isinstance(canon.get("voice"), dict):
+                voice_cfg = deep_merge(voice_cfg, canon["voice"])
+            elif isinstance((canon.get("identity_tokens") or {}).get("voice"), dict):
+                voice_cfg = deep_merge(voice_cfg, canon["identity_tokens"]["voice"])
+
+        legacy = recipe.legacy_kit(settings.library_dir, kit_id)
+        if isinstance(legacy, dict) and isinstance(legacy.get("voice"), dict):
+            voice_cfg = deep_merge(legacy["voice"], voice_cfg)
+
+    if proj_dir is not None:
+        for rel in ("recipe/brand-kit.json", "recipe/overrides.json"):
+            cand = proj_dir / rel
+            if cand.is_file():
+                try:
+                    raw = json.loads(cand.read_text(encoding="utf-8"))
+                    if isinstance(raw, dict) and isinstance(raw.get("voice"), dict):
+                        voice_cfg = deep_merge(voice_cfg, raw["voice"])
+                except Exception:
+                    pass
+    return voice_cfg
+
+
 def list_brand_kits(settings: Settings) -> list[dict[str, Any]]:
     """Lista Brand Kits em library/brand-kits/ com resumo de cores, versão e diretivas."""
     kits_dir = settings.library_dir / "brand-kits"
@@ -167,6 +238,8 @@ def create_brand_kit(settings: Settings, payload: dict[str, Any]) -> dict[str, A
     }
     if payload.get("third_party_voice"):
         kit_doc["third_party_voice"] = dict(payload["third_party_voice"])
+    if payload.get("voice"):
+        kit_doc["voice"] = dict(payload["voice"])
 
     _atomic_write_json(target, kit_doc)
     return {
@@ -199,7 +272,7 @@ def evolve_brand_kit(settings: Settings, kit_id: str, payload: dict[str, Any]) -
     if payload.get("grade_preset"):
         doc["grade_preset"] = str(payload["grade_preset"])
         patch_keys.append("grade_preset")
-    for dict_key in ("colors", "fonts", "rules", "third_party_voice"):
+    for dict_key in ("colors", "fonts", "rules", "third_party_voice", "voice"):
         sub_patch = payload.get(dict_key)
         if isinstance(sub_patch, dict) and sub_patch:
             doc[dict_key] = deep_merge(doc.get(dict_key) or {}, sub_patch)

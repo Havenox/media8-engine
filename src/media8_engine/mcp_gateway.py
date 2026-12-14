@@ -22,10 +22,12 @@ from media8_engine.schemas import IngestUrlRequest
 from media8_engine.storage_guard import guarded_work, mutation
 from media8_engine.drive_api import guide_legacy
 from media8_engine.drive_ingest import DriveIngestion, IngestRequest, ScanRequest, Selection
+from media8_engine import voicebox_mcp
 
 
 def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: EngineJobQueue | None = None,
-                      *, run_qa=None, run_transcription=None, portaria_cpu=None, drive=None) -> MCPServer:
+                      *, run_qa=None, run_transcription=None, portaria_cpu=None, drive=None,
+                      voicebox_service=None) -> MCPServer:
     qa_runner = run_qa
     mcp = MCPServer("media8-engine")
     drive = drive or DriveIngestion(settings, job_queue, gpu_lock, portaria_cpu)
@@ -168,7 +170,7 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
 
     @mcp.tool()
     async def m8_health_and_gpu_status() -> str:
-        """Retorna saúde da RTX 5070, GPU Lock atual e status dos serviços satélites (:8765, :8770, :8785, :3010, :9847)."""
+        """Retorna saúde da RTX 5070, GPU Lock atual e status dos 7 serviços satélites (:8765, :8770, :8785, :3010, :9847, :8790, :8795)."""
         gpu = inspect_gpu()
         caps = inspect_runtime_caps()
         lock_state = await gpu_lock.status()
@@ -581,6 +583,7 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         fonts: dict[str, Any] | None = None,
         rules: dict[str, Any] | None = None,
         grade_preset: str = "natural",
+        voice: dict[str, Any] | None = None,
         editorial_directives: list[str] | None = None,
         avoid_rules: list[str] | None = None,
         reference_sources: list[dict[str, Any]] | None = None,
@@ -590,10 +593,13 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
     ) -> str:
         """Cria e persiste um novo Brand Kit reutilizável em library/brand-kits/ com versionamento."""
         if identity_tokens is not None or editorial_defaults is not None:
-            return json.dumps(edit_presets.publish(settings.library_dir, {
+            payload: dict[str, Any] = {
                 "schema_version": 1, "id": kit_id, "version": version, "type": "Brand-Kit",
                 "identity_tokens": identity_tokens or {}, "editorial_defaults": editorial_defaults or {},
-            }))
+            }
+            if voice is not None:
+                payload["voice"] = voice
+            return json.dumps(edit_presets.publish(settings.library_dir, payload))
         res = brand_kits.create_brand_kit(
             settings,
             {
@@ -604,6 +610,7 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
                 "fonts": fonts or {},
                 "rules": rules or {},
                 "grade_preset": grade_preset,
+                "voice": voice,
                 "editorial_directives": editorial_directives or [],
                 "avoid_rules": avoid_rules or [],
                 "reference_sources": reference_sources or [],
@@ -623,15 +630,19 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         colors: dict[str, Any] | None = None,
         fonts: dict[str, Any] | None = None,
         rules: dict[str, Any] | None = None,
+        voice: dict[str, Any] | None = None,
         add_editorial_directives: list[str] | None = None,
         add_avoid_rules: list[str] | None = None,
         source_project: str | None = None,
     ) -> str:
         """Evolui incrementalmente um Brand Kit existente com preferências aprendidas, incrementando versão e changelog."""
         if identity_tokens is not None or editorial_defaults is not None:
-            return json.dumps(edit_presets.evolve_kit(settings.library_dir, kit_id, {
+            patch: dict[str, Any] = {
                 "identity_tokens": identity_tokens or {}, "editorial_defaults": editorial_defaults or {},
-            }))
+            }
+            if voice is not None:
+                patch["voice"] = voice
+            return json.dumps(edit_presets.evolve_kit(settings.library_dir, kit_id, patch))
         res = brand_kits.evolve_brand_kit(
             settings,
             kit_id,
@@ -640,6 +651,7 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
                 "colors": colors or {},
                 "fonts": fonts or {},
                 "rules": rules or {},
+                "voice": voice,
                 "add_editorial_directives": add_editorial_directives or [],
                 "add_avoid_rules": add_avoid_rules or [],
                 "source_project": source_project,
@@ -706,5 +718,13 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         if job_queue is None:
             raise RuntimeError("Job queue indisponível")
         return json.dumps(job_queue.cancel_batch(batch_id), ensure_ascii=False)
+
+    voicebox_mcp.register_core_voice_tools(
+        mcp,
+        voicebox_service,
+        enqueue=enqueue,
+        ticket_json=ticket_json,
+        settings=settings,
+    )
 
     return mcp

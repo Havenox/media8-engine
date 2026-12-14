@@ -199,10 +199,26 @@ class EditPreset(Publication):
     parent: Ref = Field(default=None)
 
 
+class VoiceBrandBlock(Closed):
+    profile_id: str | None = None
+    profile_name: str | None = None
+    default_engine: str | None = None
+    fallback_engine: str | None = None
+    default_model_size: str | None = None
+    language: str | None = None
+    instruct: str | None = None
+    effects_preset_id: str | None = None
+    effects_chain: list[dict[str, Any]] | None = None
+    max_chunk_chars: int | None = Field(default=None, ge=100, le=5000)
+    crossfade_ms: int | None = Field(default=None, ge=0, le=500)
+    phonetic_glossary: dict[str, str] | None = None
+
+
 class BrandKit(Publication):
     type: Literal["Brand-Kit"]
     identity_tokens: dict[str, Any]
     editorial_defaults: dict[ID, dict[str, Any]]
+    voice: VoiceBrandBlock | None = None
 
 
 class Discarded(Closed):

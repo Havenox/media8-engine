@@ -143,6 +143,7 @@ class BrandKitCreateRequest(BaseModel):
     rules: dict[str, Any] = Field(default_factory=dict)
     grade_preset: str = "natural"
     third_party_voice: dict[str, Any] | None = None
+    voice: dict[str, Any] | None = None
     editorial_directives: list[str] = Field(default_factory=list)
     avoid_rules: list[str] = Field(default_factory=list)
     reference_sources: list[dict[str, Any]] = Field(default_factory=list)
@@ -158,6 +159,7 @@ class BrandKitEvolveRequest(BaseModel):
     rules: dict[str, Any] = Field(default_factory=dict)
     grade_preset: str | None = None
     third_party_voice: dict[str, Any] | None = None
+    voice: dict[str, Any] | None = None
     add_editorial_directives: list[str] = Field(default_factory=list)
     add_avoid_rules: list[str] = Field(default_factory=list)
     add_reference_sources: list[dict[str, Any]] = Field(default_factory=list)

@@ -58,7 +58,8 @@ def approve(client):
 def test_rest_mcp_render_and_updated_recipe(instance):
     client, root, calls = instance
     health = client.get("/health").json()
-    assert health["engine_version"] == "1.8.1"
+    from media8_engine import ENGINE_VERSION
+    assert health["engine_version"] == ENGINE_VERSION
     assert health["min_client_version"] == "1.0.0"
     desired = {"quality": "delivery", "run_qa": False}
     missing = check_conflict(client.post(RENDER + "?async_job=true", json=desired), "approval_required")

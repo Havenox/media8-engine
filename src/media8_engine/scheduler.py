@@ -18,6 +18,7 @@ from media8_engine.job_queue import JobExecution, current_job
 SERVICE_PROFILES: dict[str, tuple[str, int, int]] = {
     "background-remover": ("ai_heavy", 8000, 6500),
     "whisperx": ("ai_heavy", 6000, 6000),
+    "m8-voicebox": ("ai_heavy", 5500, 6000),
     "rea-video": ("ai_light_gpu", 5500, 6500),
     "media8-qa": ("ai_light_gpu", 2200, 2800),
     "hf-renderer": ("render_hf", 2000, 256),
@@ -28,8 +29,8 @@ SERVICE_PROFILES: dict[str, tuple[str, int, int]] = {
     "media-portaria": ("portaria_nvenc", 400, 400),
 }
 _DEFAULT_PROFILE = ("ai_heavy", 8000, 4000)
-_EXCLUSIVE_SERVICES = frozenset({"background-remover", "whisperx", "rea-video", "media8-qa", "hf-renderer"})
-_RESIDENT_SERVICES = frozenset({"whisperx", "media8-qa"})
+_EXCLUSIVE_SERVICES = frozenset({"background-remover", "whisperx", "m8-voicebox", "rea-video", "media8-qa", "hf-renderer"})
+_RESIDENT_SERVICES = frozenset({"whisperx", "media8-qa", "m8-voicebox"})
 
 
 @dataclass
@@ -90,6 +91,8 @@ class ResourceScheduler(GpuLockManager):
         webgl_extra_vram_mb: int = 1500,
         webgl_extra_ram_mb: int = 2048,
         webgl_timeout_sec: int = 3600,
+        voicebox_vram_mb: int | None = None,
+        voicebox_ram_mb: int | None = None,
     ) -> None:
         super().__init__(state_dir, default_ttl_sec=default_ttl_sec)
         self.default_acquire_timeout_sec = float(default_acquire_timeout_sec)
@@ -112,6 +115,13 @@ class ResourceScheduler(GpuLockManager):
         self.webgl_extra_vram_mb = webgl_extra_vram_mb
         self.webgl_extra_ram_mb = webgl_extra_ram_mb
         self.webgl_timeout_sec = webgl_timeout_sec
+        if voicebox_vram_mb is not None or voicebox_ram_mb is not None:
+            pool_vb, def_vb_vram, def_vb_ram = self._service_profiles["m8-voicebox"]
+            self._service_profiles["m8-voicebox"] = (
+                pool_vb,
+                int(voicebox_vram_mb if voicebox_vram_mb is not None else def_vb_vram),
+                int(voicebox_ram_mb if voicebox_ram_mb is not None else def_vb_ram),
+            )
         self.pool_limits: dict[str, int] = {
             "ai_heavy": max(1, int(max_ai_heavy)),
             "ai_light_gpu": max(1, int(max_ai_light)),
@@ -184,6 +194,12 @@ class ResourceScheduler(GpuLockManager):
     def resident_preemption_at(self, service: str) -> float | None:
         return min((waiter.enqueued_at for waiter in self._waiters
                     if waiter.service != service and not waiter.cancelled), default=None)
+
+    def active_lease_id(self, service: str) -> str | None:
+        for lease in self._active_leases.values():
+            if lease.service == service:
+                return lease.lease_id
+        return None
 
     def record_resident_drain(self, lease_id: str, result: dict[str, Any]) -> None:
         self._active_leases[lease_id].drain = result

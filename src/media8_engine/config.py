@@ -69,6 +69,12 @@ class Settings(BaseSettings):
     downloader_url: str = "http://m8-media-downloader:8790"
     downloader_api_key: str = ""
     downloader_read_timeout_sec: float | None = Field(default=None, gt=0)
+    voicebox_url: str = "http://m8-voicebox:17493"
+    voicebox_api_key: str = ""
+    voicebox_gpu_idle_sec: float = Field(default=15.0, ge=0)
+    voicebox_timeout_sec: float = Field(default=1800.0, gt=0)
+    scheduler_voicebox_vram_mb: int = Field(default=5500, gt=0)
+    scheduler_voicebox_ram_mb: int = Field(default=6000, gt=0)
 
     # Diretórios internos
     m8_studio_data: Path = Path("/data/m8studio")

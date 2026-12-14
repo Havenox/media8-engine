@@ -8,3 +8,4 @@
 - [Plano 014 — WARM fiel e otimização do NAS](014-storage-warm-fiel-e-otimizacao-nas.md)
 - [Plano 015 — Deduplicação HOT e Portaria de Mídia](015-dedup-hot-e-portaria-midia.md)
 - [Plano 016 — Ingestão nativa do Google Drive](016-ingestao-google-drive.md)
+- [Plano 019 — Satélite `m8-voicebox` (Estúdio de Voz Standalone + Integração Completa na `media8-engine`)](019-satelite-m8-voicebox.md)
