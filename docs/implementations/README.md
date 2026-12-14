@@ -19,3 +19,4 @@
 - [Plano 016 · Ingestão nativa do Google Drive](plano-016-ingestao-google-drive.md)
 - [Plano 017 · Resiliência de listagem e fila por padrão](plano-017-resiliencia-listagem-e-async-padrao.md)
 - [Plano 018 · Limites de mídia e seleção de resolução](plano-018-remocao-limites-midia-e-resolucao-downloader.md)
+- [Plano 019 · Satélite `m8-voicebox` (:8795), paridade total, `Brand-Kit.voice` e reciclagem CUDA (Fase 4B)](plano-019-satelite-m8-voicebox.md)

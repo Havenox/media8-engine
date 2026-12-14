@@ -413,25 +413,25 @@ Quando `m8_voice_generate` recebe `brand_kit_id` (ou infere do projeto), aplica 
 - [x] Promover `ENGINE_VERSION = "1.9.0"` (preservando `MIN_CLIENT_VERSION = "1.0.0"`), expandir `tests/test_voicebox_integration.py`, rodar suíte completa `pytest -v` 100% verde (`221 passed`) e fazer commit + push em `G:\DEV\Media8\media8-engine`.
 
 ### Fase 4 — Cutover Controlado da Engine `1.9.0` + Concorrência (Standalone × Engine)
-- [ ] Confirmar ociosidade da produção (`GET /v1/scheduler`, `GET /v1/jobs`), criar backup em `C:\Users\Havenox\backups\media8\plano-019-<timestamp>` (bundles Git + snapshot consistente SQLite + `.env`) e tag `m8-media8-engine:rollback-pre-plano019`.
-- [ ] Atualizar `C:\Users\Havenox\aplicacoes\media8-engine\.env` + `git pull --ff-only`, recriar apenas `media8-engine` (`docker compose up -d --no-deps --force-recreate media8-engine`), preservar `hf-renderer` e demais containers, rodar `pytest -v` isolado no container e validar ao vivo `1.9.0`, `7/7` satélites e `49` tools MCP.
-- [ ] Validar em produção o ciclo cruzado completo (Standalone UI × Engine):
-  1. Engine rodando `bgremover`/`whisperx` → chamada standalone direta na UI (`:8795`) sem `X-M8-Scheduler-Lease` aguarda na fila do `ResourceScheduler` sem OOM e executa ao liberar.
-  2. Engine aciona `m8_voice_generate` em lote com `X-M8-Scheduler-Lease` + `X-API-Key` → zero deadlock, modelo quente na janela, preempção por `whisperx`/`bgremover` dispara `POST /internal/drain` com `active_gpu_calls == 0`, zero OOM.
-  3. Rejeição `401/403` confirmada ao enviar `X-M8-Scheduler-Lease` sem `X-API-Key` válida.
-  4. Zero lixo residual em `C:\Users\Havenox\aplicacoes\m8-voicebox\data\generations` após gerações efêmeras da engine (sucesso e falha).
-- [ ] **Decisão baseada em medição (Fase 4B opcional):** avaliar VRAM real pós-drain; decidir formalmente se mantém arquitetura atual ou ativa reciclagem de worker ocioso.
+- [x] Confirmar ociosidade da produção (`GET /v1/scheduler`, `GET /v1/jobs`), criar backup em `C:\Users\Havenox\backups\media8\plano-019-20261214-042024` (bundles Git + snapshot consistente SQLite + `.env`) e tag `m8-media8-engine:rollback-pre-plano019`.
+- [x] Atualizar `C:\Users\Havenox\aplicacoes\media8-engine\.env` + `git pull --ff-only`, recriar apenas `media8-engine` (`docker compose up -d --no-deps --force-recreate media8-engine`), preservar `hf-renderer` e demais containers, rodar `pytest -v` isolado no container (`221 passed in 55.67s`) e validar ao vivo `1.9.0`, `7/7` satélites e `49` tools MCP.
+- [x] Validar em produção o ciclo cruzado completo (Standalone UI × Engine):
+  1. Engine rodando `whisperx` (`gpu-lock`) → chamada standalone direta na UI (`:8795`) sem `X-M8-Scheduler-Lease` aguardou na fila do `ResourceScheduler` (`waiting=1`) sem OOM e concluiu ao liberar.
+  2. Engine acionou `POST /v1/voice/generate/batch` com `X-M8-Scheduler-Lease` + `X-API-Key` → entrega Portaria (`b1.ogg`, `b2.ogg`), preempção por `bgremover` disparou `POST /internal/drain` com `active_gpu_calls == 0`, zero OOM.
+  3. Rejeição `HTTP 401` confirmada ao enviar `X-M8-Scheduler-Lease` sem `X-API-Key` válida.
+  4. Zero lixo residual em `C:\Users\Havenox\aplicacoes\m8-voicebox\data\generations` após gerações efêmeras da engine.
+- [x] **Decisão baseada em medição (Fase 4B — ATIVADA):** na medição pré-reciclagem após uso contínuo da RTX 5070, o contexto CUDA primário retido pelo processo `uvicorn` manteve `~780 MiB` via CUDA / `~1.021 MiB` via `nvidia-smi` (`2398 -> 3419 MiB`) mesmo com `loaded_models == []`. Foi implementada a **Fase 4B** (`m8_satellite/supervisor.py`, commit `d803aef1` em `m8-voicebox`), reciclando o worker filho CUDA apenas quando `cuda_context_active == true` no drain e lendo `nvidia-smi` sem inicializar CUDA. Na revalidação real pós-Fase 4B: `2633 MiB` baseline → `4584 MiB` warm → **`2603 MiB` pós-drain** (`9341 MiB` livres, `0 MiB` CUDA residual, `drain_sec=7.39s`, `7/7` satélites e LAN UI `200 OK`).
 
 ### Fase 5 — Cliente `media8-engine-client 1.6.0` e Skill `editar-video-m8`
-- [ ] Iniciar somente após `media8-engine 1.9.0` validada em produção; atualizar `version.json` (`1.6.0`, `min_server_version="1.9.0"`).
-- [ ] Implementar comandos `m8.py voice ...` (Plano 017: `request_id` idempotente, async/polling transparente + `Ctrl+C` seguro) e suporte a `7/7` satélites em `m8.py check`.
-- [ ] Atualizar a skill `editar-video-m8` em `G:\DEV\Media8\media8-engine-client`, rodar `pytest -v` + `m8.py check` ao vivo contra `:8780`, confirmar `G:\media8-engine-client` intocado e fazer commit + push em `G:\DEV\Media8\media8-engine-client`.
+- [x] Iniciar somente após `media8-engine 1.9.0` validada em produção; atualizar `version.json` (`1.6.0`, `min_server_version="1.9.0"`).
+- [x] Implementar comandos `m8.py voice ...` via módulo `voice_cli.py` (Plano 017: `request_id` idempotente, async/polling transparente + `Ctrl+C` seguro) e suporte a `7/7` satélites em `m8.py check`.
+- [x] Atualizar a skill `editar-video-m8` em `G:\DEV\Media8\media8-engine-client`, rodar `unittest` (`43 passed in 29.35s`) + `m8.py check` ao vivo contra `:8780`, confirmar `G:\media8-engine-client` intocado e fazer commit + push em `G:\DEV\Media8\media8-engine-client`.
 
 ### Fase 6 — Fechamento, Purga e Documentação Canônica
-- [ ] Purgar artefatos/projetos temporários de teste e confirmar zero resíduos.
-- [ ] Atualizar documentação canônica na engine: `docs/architecture.md`, `docs/api-and-mcp.md`, `docs/README.md`, `docs/implementations/README.md`, estudo de caso `docs/implementations/plano-019-satelite-m8-voicebox.md` e sincronizar docs de produção.
-- [ ] Atualizar documentação operacional no `Havenox-PC`: `servicos/m8-voicebox.md`, `servicos/media8-engine.md`, `README.md`, `docs/00-save-state.md` e `docs/logs/action-log.md`.
-- [ ] Auditar links locais com Python (`0` links quebrados) e validar 100% dos critérios de aceite da Seção 8.
+- [x] Purgar artefatos/projetos temporários de teste e confirmar zero resíduos (`generations_disk_mb: 0.0`, `profiles: 0`, `176` projetos HOT intactos, `G:\DEV\AI\voicebox` intocado).
+- [x] Atualizar documentação canônica na engine: `docs/architecture.md`, `docs/api-and-mcp.md`, `docs/README.md`, `docs/implementations/README.md`, estudo de caso `docs/implementations/plano-019-satelite-m8-voicebox.md` e sincronizar docs de produção.
+- [x] Atualizar documentação operacional no `Havenox-PC`: `servicos/m8-voicebox.md`, `servicos/media8-engine.md`, `README.md`, `docs/00-save-state.md` e `docs/logs/action-log.md`.
+- [x] Auditar links locais com Python (`0` links quebrados) e validar 100% dos critérios de aceite da Seção 8.
 
 ---
 

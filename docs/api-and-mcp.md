@@ -141,7 +141,7 @@ Os jobs expõem `waiting_resource`, `cancelling`, `wait_duration_sec`, `run_dura
 
 Conflitos de entrega usam `409` com `code`, `studio_url`, `composition_hash`, `revision` e `qa_pending`. Os códigos são `approval_required`, `approval_stale`, `autopilot_authorization_required`, `visual_qa_required` e `visual_qa_blocked`. Jobs que ficaram obsoletos na fila devolvem `approval_stale` no resultado. Em MCP, conflitos imediatos vêm no resultado da ferramenta com `status_code: 409`. [Plano 011](implementations/plano-011-semver-autoupdate-e-trava-aprovacao.md)
 
-## MCP · 41 tools
+## MCP · 49 tools
 
 Transporte Streamable HTTP em `/mcp/`. Configure o Bearer da engine no cliente quando a chave estiver habilitada. Um `?` após o argumento indica valor opcional.
 
@@ -157,7 +157,7 @@ Transporte Streamable HTTP em `/mcp/`. Configure o Bearer da engine no cliente q
 | `m8_edit_presets_list` | — | Lista os edit-presets e identifica a seleção padrão da biblioteca. |
 | `m8_edit_preset_read` | `preset_id` | Lê um edit-preset por ID ou ID@versão. |
 | `m8_edit_preset_save` | `document, parent?` | Publica o registro completo ou deriva uma nova publicação a partir de parent. |
-| `m8_health_and_gpu_status` | — | Retorna saúde da RTX 5070, GPU Lock atual e status dos serviços satélites (:8765, :8770, :8785, :3010, :9847). |
+| `m8_health_and_gpu_status` | — | Retorna saúde da RTX 5070, GPU Lock atual e status dos 7 serviços satélites (:8765, :8770, :8785, :3010, :9847, :8790, :8795). |
 | `m8_projects_list` | — | Lista todos os projetos (HOT em SSD local + WARM/COLD em S3 ou local) com tamanhos e URL do hf-studio. |
 | `m8_project_inspect` | `project_id` | Retorna o estado de armazenamento, manifestos e URL no Studio de um projeto específico. |
 | `m8_noise_check` | `project_id, target_rel?` | Mede ruído de fundo (SNR dB), saturação e eco nas fontes em inbox/ ou caminho relativo do projeto. |
@@ -188,6 +188,17 @@ Transporte Streamable HTTP em `/mcp/`. Configure o Bearer da engine no cliente q
 | `m8_batch_status` | `batch_id` | Consulta resumo consolidado de um lote (`batch_id`) com totais e itens individuais. |
 | `m8_job_cancel` | `job_id` | Solicita cancelamento de um job. |
 | `m8_batch_cancel` | `batch_id` | Solicita cancelamento de um lote. |
+| `m8_voice_models` | `action?, model_name?, async_job?, request_id?, batch_id?` | Consulta capacidades/status, baixa, carrega, descarrega, drena ou remove modelos TTS/STT/LLM no `m8-voicebox` (:8795). |
+| `m8_voice_profiles` | `action?, profile_id?, project_id?, relative_path?, payload?, ...` | CRUD de perfis, clonagem zero-copy de projeto (`/data/m8studio:ro`), Voice Design, presets e efeitos padrão. |
+| `m8_voice_generate` | `text?, items?, profile_id?, brand_kit_id?, project_id?, target?, ...` | Sintetiza fala única ou em lote nos 9 engines, aplica `Brand-Kit.voice`/glossário fonético e publica na Portaria (`inbox` FLAC / `hf_assets` Opus) com limpeza efêmera. |
+| `m8_voice_effects` | `action?, preset_id?, project_id?, source_rel?, effects_chain?, ...` | Catálogo `pedalboard`, CRUD de presets e aplicação direta em áudios existentes de projetos HOT. |
+| `m8_voice_stories` | `action?, story_id?, item_id?, project_id?, format?, chapters?, ...` | CRUD e edição de timelines multi-voz (*Stories*) com export WAV/MP3/M4B direto para projetos HOT via Portaria. |
+| `m8_voice_dub` | `action?, dub_project_id?, project_id?, relative_path?, language?, ...` | Pipeline completo de dublagem de vídeo/áudio zero-copy (análise, tradução, encurtamento, síntese, locutores e export na Portaria). |
+| `m8_voice_captures` | `action?, capture_id?, profile_id?, text?, ...` | Capturas gravadas na UI, refinamento, promoção para amostra de voz e `compose`/`rewrite` em personalidade LLM. |
+
+### Voz, Dublagem e Stories (`/v1/voice/*`)
+
+Todas as rotas `/v1/voice/*` exigem `X-API-Key` / `Bearer`. Operações pesadas (`/v1/voice/generate`, `/v1/voice/generate/batch`, `/v1/voice/profiles/{id}/samples-from-project`, `/v1/voice/audio/apply-effects`, `/v1/voice/models/download`, `/v1/voice/stories/{id}/export`, `/v1/voice/dub/projects*`) aceitam `async_job=true&request_id=<id>&batch_id=<lote>` (Plano 017) e entregam áudio/vídeo diretamente na Portaria de Mídia. Gerações GPU entram na `ResidentGpuLane` de `m8-voicebox` enquanto engines puramente CPU (`kokoro`, `pedalboard`) rodam sem bloquear a RTX 5070. [Plano 019](implementations/plano-019-satelite-m8-voicebox.md)
 
 ## Catálogo de projetos e fila genérica
 
