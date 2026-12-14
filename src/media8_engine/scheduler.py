@@ -162,15 +162,16 @@ class ResourceScheduler(GpuLockManager):
         except OSError:
             pass
 
-    def _evict_expired_sync(self) -> None:
+    def _evict_expired_sync(self) -> int:
         now = time.time()
         expired_ids = [lid for lid, lease in self._active_leases.items() if not lease.managed and now > lease.expires_at]
         if not expired_ids:
-            return
+            return 0
         for lid in expired_ids:
             lease = self._active_leases.pop(lid)
             self._record_lease_history(lease, status="expired")
         self._persist_state()
+        return len(expired_ids)
 
     def _record_lease_history(self, lease: ScheduledLease, status: str) -> None:
         entry = {
@@ -329,7 +330,8 @@ class ResourceScheduler(GpuLockManager):
                 while True:
                     if execution is not None:
                         execution.checkpoint()
-                    self._evict_expired_sync()
+                    if self._evict_expired_sync():
+                        self._cond.notify_all()
                     if self._pick_next_eligible_seq() == waiter.seq:
                         if execution is not None:
                             execution.running()
@@ -361,8 +363,15 @@ class ResourceScheduler(GpuLockManager):
                     rem = deadline - time.monotonic()
                     if rem <= 0:
                         raise TimeoutError(f"Timeout ({wait_timeout}s) aguardando recurso para {service}:{operation}")
+                    next_exp = min(
+                        (lease.expires_at for lease in self._active_leases.values() if not lease.managed),
+                        default=None,
+                    )
+                    sleep_cap = 15.0
+                    if next_exp is not None:
+                        sleep_cap = min(sleep_cap, max(0.05, next_exp - time.time()))
                     try:
-                        async with asyncio.timeout(min(rem, 15.0)):
+                        async with asyncio.timeout(min(rem, sleep_cap)):
                             await self._cond.wait()
                     except TimeoutError:
                         # Acorda periodicamente para checar expiração de leases
@@ -373,6 +382,24 @@ class ResourceScheduler(GpuLockManager):
                     self._waiters.remove(waiter)
                 self._cond.notify_all()
                 raise
+
+    async def renew(
+        self,
+        lease_id: str,
+        ttl_sec: int | None = None,
+        *,
+        allow_managed: bool = False,
+    ) -> ScheduledLease | None:
+        async with self._cond:
+            if self._evict_expired_sync():
+                self._cond.notify_all()
+            lease = self._active_leases.get(lease_id)
+            if lease is None or (lease.managed and not allow_managed):
+                return None
+            ttl = int(ttl_sec or self.default_ttl_sec)
+            lease.expires_at = time.time() + ttl
+            self._persist_state()
+            return lease
 
     async def release(self, lease_id: str, *, allow_managed: bool = True) -> bool:
         async with self._cond:
@@ -413,7 +440,8 @@ class ResourceScheduler(GpuLockManager):
 
     async def status(self) -> dict[str, Any]:
         async with self._cond:
-            self._evict_expired_sync()
+            if self._evict_expired_sync():
+                self._cond.notify_all()
             active = [asdict(l) for l in self._active_leases.values()]
             used_vram = sum(l.vram_mb for l in self._active_leases.values())
             used_ram = sum(l.ram_mb for l in self._active_leases.values())

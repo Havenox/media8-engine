@@ -31,7 +31,8 @@ Desde a `1.4.0`, as rotas de tier e os comandos atuais aceitam projetos S3 v1 e 
 | `POST` | `/v1/jobs/{job_id}/cancel` | Solicita cancelamento idempotente de um job. | API |
 | `POST` | `/v1/jobs/{job_id}/episodes/{episode_id}/cancel` | Cancela um episódio e mantém os demais no job pai. | API |
 | `POST` | `/v1/batches/{batch_id}/cancel` | Cancela o lote e bloqueia novas submissões com esse ID. | API |
-| `POST` | `/v1/gpu-lock/acquire` | Adquire lease de GPU. | API |
+| `POST` | `/v1/gpu-lock/acquire` | Adquire lease de GPU (cancela o waiter automaticamente se o cliente HTTP desconectar na espera). | API |
+| `POST` | `/v1/gpu-lock/heartbeat` | Renova o TTL de um lease standalone (`managed=false`). | API |
 | `POST` | `/v1/gpu-lock/release` | Libera lease de GPU. | API |
 | `GET` | `/v1/projects` | Lista projetos nos tiers disponíveis. | API |
 | `POST` | `/v1/projects/{project_id}/init` | Inicializa um projeto no SSD. | API |

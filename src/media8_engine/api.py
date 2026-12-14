@@ -12,7 +12,7 @@ from typing import Annotated, Awaitable, Callable, Literal
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.routing import APIRoute
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
@@ -60,6 +60,7 @@ from media8_engine.schemas import (
     BrandKitEvolveRequest,
     CutoutRequest,
     GpuLockAcquireRequest,
+    GpuLockHeartbeatRequest,
     GpuLockReleaseRequest,
     IngestUrlRequest,
     ProjectFeedbackRequest,
@@ -393,15 +394,73 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.post("/v1/gpu-lock/acquire", dependencies=[Depends(require_api_key)])
-    async def acquire_gpu_lock(req: GpuLockAcquireRequest):
-        lease = await gpu_lock.acquire(
-            owner=req.owner,
-            service=req.service,
-            operation=req.operation,
-            ttl_sec=req.ttl_sec,
-            timeout_sec=req.timeout_sec,
+    async def acquire_gpu_lock(req: GpuLockAcquireRequest, request: Request):
+        acquire_task = asyncio.create_task(
+            gpu_lock.acquire(
+                owner=req.owner,
+                service=req.service,
+                operation=req.operation,
+                ttl_sec=req.ttl_sec,
+                timeout_sec=req.timeout_sec,
+            )
         )
-        return lease.__dict__
+
+        async def _watch_disconnect() -> None:
+            while not acquire_task.done():
+                if await request.is_disconnected():
+                    return
+                await asyncio.sleep(0.25)
+
+        watch_task = asyncio.create_task(_watch_disconnect())
+        try:
+            done, _ = await asyncio.wait({acquire_task, watch_task}, return_when=asyncio.FIRST_COMPLETED)
+            if acquire_task in done:
+                lease = await acquire_task
+                if await request.is_disconnected():
+                    await asyncio.shield(gpu_lock.release(lease.lease_id, allow_managed=False))
+                    return Response(status_code=499)
+                return lease.__dict__
+
+            # Client disconnected while waiting in queue
+            acquire_task.cancel()
+            try:
+                lease = await acquire_task
+            except asyncio.CancelledError:
+                return Response(status_code=499)
+            # Race boundary: lease granted right before cancel took effect
+            await asyncio.shield(gpu_lock.release(lease.lease_id, allow_managed=False))
+            return Response(status_code=499)
+        except asyncio.CancelledError:
+            if acquire_task.done() and not acquire_task.cancelled():
+                try:
+                    lease = acquire_task.result()
+                except Exception:
+                    lease = None
+                if lease is not None:
+                    await asyncio.shield(gpu_lock.release(lease.lease_id, allow_managed=False))
+            else:
+                acquire_task.cancel()
+                try:
+                    lease = await acquire_task
+                except BaseException:
+                    lease = None
+                if lease is not None:
+                    await asyncio.shield(gpu_lock.release(lease.lease_id, allow_managed=False))
+            raise
+        finally:
+            if not watch_task.done():
+                watch_task.cancel()
+                try:
+                    await watch_task
+                except asyncio.CancelledError:
+                    pass
+
+    @app.post("/v1/gpu-lock/heartbeat", dependencies=[Depends(require_api_key)])
+    async def heartbeat_gpu_lock(req: GpuLockHeartbeatRequest):
+        lease = await gpu_lock.renew(req.lease_id, ttl_sec=req.ttl_sec, allow_managed=False)
+        if lease is None:
+            raise HTTPException(status_code=404, detail="lease_id não encontrado, gerenciado ou já expirado")
+        return {"lease_id": lease.lease_id, "expires_at": lease.expires_at}
 
     @app.post("/v1/gpu-lock/release", dependencies=[Depends(require_api_key)])
     async def release_gpu_lock(req: GpuLockReleaseRequest):

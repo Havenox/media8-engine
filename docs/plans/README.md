@@ -9,3 +9,4 @@
 - [Plano 015 — Deduplicação HOT e Portaria de Mídia](015-dedup-hot-e-portaria-midia.md)
 - [Plano 016 — Ingestão nativa do Google Drive](016-ingestao-google-drive.md)
 - [Plano 019 — Satélite `m8-voicebox` (Estúdio de Voz Standalone + Integração Completa na `media8-engine`)](019-satelite-m8-voicebox.md)
+- [Plano 020 — Fila Integrada no `m8-voicebox`, Visibilidade de GPU na UI e Blindagem Contra Leases Fantasmas](020-m8-voicebox-fila-integrada-e-blindagem-gpu.md)

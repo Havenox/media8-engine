@@ -561,3 +561,136 @@ def test_transcribe_standalone_audio_routes_through_whisperx_lane(
         assert data["segments"][0]["words"][0]["word"] == "Olá"
         assert any(p == "/v1/transcribe" for _, p in calls)
         assert any(m == "DELETE" and p == "/v1/jobs/wx-1" for m, p in calls)
+
+
+def test_gpu_lock_disconnect_while_waiting_leaves_zero_ghost_leases(tmp_path: Path) -> None:
+    cfg = Settings(
+        m8_studio_data=tmp_path / "studio",
+        jobs_dir=tmp_path / "jobs",
+        state_dir=tmp_path / "state",
+    )
+    app = create_app(cfg)
+
+    async def scenario() -> None:
+        # 1. Hold active hf-renderer lease so a standalone requester has to wait
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            r_hold = await client.post(
+                "/v1/gpu-lock/acquire",
+                json={"owner": "hf-1", "service": "hf-renderer", "operation": "render", "ttl_sec": 60, "timeout_sec": 5},
+            )
+            assert r_hold.status_code == 200
+            hold_id = r_hold.json()["lease_id"]
+
+            # 2. Simulate caller disconnecting mid-wait by cancelling the ASGI request task
+            wait_task = asyncio.create_task(
+                client.post(
+                    "/v1/gpu-lock/acquire",
+                    json={"owner": "m8-voicebox-ui", "service": "m8-voicebox", "operation": "tts:omnivoice", "ttl_sec": 90, "timeout_sec": 10},
+                )
+            )
+            await asyncio.sleep(0.15)
+            sched_busy = (await client.get("/v1/scheduler")).json()
+            assert sched_busy["waiting"] == 1
+
+            wait_task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await wait_task
+            await asyncio.sleep(0.05)
+
+            # 3. Release hf-renderer -> queued voicebox waiter must ALREADY be gone (0 ghost leases)
+            r_rel = await client.post("/v1/gpu-lock/release", json={"lease_id": hold_id})
+            assert r_rel.status_code == 200
+            sched_after = (await client.get("/v1/scheduler")).json()
+            assert sched_after["waiting"] == 0
+            assert sched_after["active"] == []
+
+    asyncio.run(scenario())
+
+
+def test_gpu_lock_disconnect_on_grant_boundary_releases_lease(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from starlette.requests import Request as StarletteRequest
+
+    cfg = Settings(
+        m8_studio_data=tmp_path / "studio",
+        jobs_dir=tmp_path / "jobs",
+        state_dir=tmp_path / "state",
+    )
+    app = create_app(cfg)
+
+    async def always_disconnected(self) -> bool:
+        return True
+
+    monkeypatch.setattr(StarletteRequest, "is_disconnected", always_disconnected)
+
+    with TestClient(app) as client:
+        r = client.post(
+            "/v1/gpu-lock/acquire",
+            json={"owner": "m8-voicebox-ui", "service": "m8-voicebox", "operation": "tts:omnivoice", "ttl_sec": 90, "timeout_sec": 5},
+        )
+        assert r.status_code == 499
+        sched = client.get("/v1/scheduler").json()
+        assert sched["active"] == []
+        assert sched["waiting"] == 0
+
+
+def test_gpu_lock_heartbeat_renews_standalone_and_protects_managed(tmp_path: Path) -> None:
+    cfg = Settings(
+        m8_studio_data=tmp_path / "studio",
+        jobs_dir=tmp_path / "jobs",
+        state_dir=tmp_path / "state",
+    )
+    app = create_app(cfg)
+
+    with TestClient(app) as client:
+        r_acq = client.post(
+            "/v1/gpu-lock/acquire",
+            json={"owner": "m8-voicebox-ui", "service": "m8-voicebox", "operation": "tts:omnivoice", "ttl_sec": 30, "timeout_sec": 5},
+        )
+        assert r_acq.status_code == 200
+        lease = r_acq.json()
+        first_exp = lease["expires_at"]
+
+        r_hb = client.post(
+            "/v1/gpu-lock/heartbeat",
+            json={"lease_id": lease["lease_id"], "ttl_sec": 120},
+        )
+        assert r_hb.status_code == 200
+        assert r_hb.json()["lease_id"] == lease["lease_id"]
+        assert r_hb.json()["expires_at"] > first_exp + 60
+
+        assert client.post("/v1/gpu-lock/release", json={"lease_id": lease["lease_id"]}).status_code == 200
+
+    # Managed lease cannot be mutated/renewed via external heartbeat endpoint
+    sched = ResourceScheduler(tmp_path / "state_managed")
+
+    async def check_managed() -> None:
+        async with sched.hold("hf-managed", "hf-renderer", "render", ttl_sec=60) as managed_lease:
+            assert managed_lease.managed is True
+            assert await sched.renew(managed_lease.lease_id, ttl_sec=120, allow_managed=False) is None
+
+    asyncio.run(check_managed())
+
+
+def test_standalone_lease_expiry_unblocks_waiting_hf_renderer(tmp_path: Path) -> None:
+    sched = ResourceScheduler(tmp_path / "state_expiry", default_ttl_sec=1)
+
+    async def scenario() -> None:
+        # Acquire short-lived standalone lease (minimum 1s directly via scheduler)
+        _lease = await sched.acquire("m8-voicebox-ui", "m8-voicebox", "tts:omnivoice", ttl_sec=1, managed=False)
+
+        async def wait_hf() -> Any:
+            return await sched.acquire("hf-1", "hf-renderer", "render", ttl_sec=60, timeout_sec=5.0, managed=True)
+
+        hf_task = asyncio.create_task(wait_hf())
+        await asyncio.sleep(0.1)
+        assert (await sched.status())["waiting"] == 1
+
+        # Wait up to 2.5s; lease expires at ~1.0s and must unblock hf-renderer automatically
+        hf_lease = await asyncio.wait_for(hf_task, timeout=2.5)
+        assert hf_lease.service == "hf-renderer"
+        assert hf_lease.managed is True
+        await sched.release(hf_lease.lease_id)
+
+    asyncio.run(scenario())

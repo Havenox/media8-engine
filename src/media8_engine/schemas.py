@@ -17,6 +17,11 @@ class GpuLockReleaseRequest(BaseModel):
     lease_id: str
 
 
+class GpuLockHeartbeatRequest(BaseModel):
+    lease_id: str
+    ttl_sec: int | None = Field(default=None, ge=10, le=7200)
+
+
 class TranscribeProjectRequest(BaseModel):
     source_rel: str = "hf/assets/cut.mp4"
     language: str = "pt"
