@@ -19,3 +19,4 @@
 | [Plano 014](implementations/plano-014-storage-warm-fiel-e-cas.md) | Storage WARM integral, CAS, restauração e coleta de blobs |
 | [Plano 018](implementations/plano-018-remocao-limites-midia-e-resolucao-downloader.md) | Seleção de resolução e ingestão limitada pelo espaço livre |
 | [Plano 019](implementations/plano-019-satelite-m8-voicebox.md) | Sétimo satélite `m8-voicebox` (:8795), 49 tools MCP, `Brand-Kit.voice` e reciclagem CUDA (Fase 4B) |
+| [Plano 020](implementations/plano-020-m8-voicebox-fila-integrada-e-blindagem-gpu.md) | Fila integrada `m8-voicebox` ↔ `media8-engine`, status `waiting_gpu`, heartbeat `90s`/`25s`, fix `IdleReaper` e blindagem contra leases fantasmas |

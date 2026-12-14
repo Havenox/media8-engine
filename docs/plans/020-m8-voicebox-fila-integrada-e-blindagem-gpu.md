@@ -1,11 +1,12 @@
 # Plano 020 — Fila Integrada no `m8-voicebox`, Visibilidade de GPU na UI e Blindagem Contra Leases Fantasmas
 
-- **Status:** Planejado (aguardando aprovação para execução)
+- **Status:** Concluído (`2026-12-14`)
 - **Data:** 2026-12-14
 - **Repositórios afetados:**
-  - `G:\DEV\Media8\media8-engine` (`1.10.0` → **`1.11.0`**)
-  - `G:\DEV\Media8\m8-voicebox` (`e93c970a` → **`0.2.0`**)
+  - `G:\DEV\Media8\media8-engine` (`1.10.0` → **`1.11.0`**, commit `30bb904`)
+  - `G:\DEV\Media8\m8-voicebox` (`e93c970a` → **`0.2.0`**, commit `a8a5b54c`)
   - Documentação operacional do host: `G:\DEV\Havenox-PC`
+  - Estudo de caso canônico: [Implantação Plano 020](../implementations/plano-020-m8-voicebox-fila-integrada-e-blindagem-gpu.md)
 - **Pré-requisito de cutover (regra inegociável):** qualquer recriação de container (`media8-engine` ou `m8-voicebox`) **somente** pode ocorrer após duas checagens consecutivas de ociosidade total em `GET http://localhost:8780/v1/scheduler` (`active == []` e `waiting == 0`), sem jamais interromper jobs do `hf-renderer` ou de outros usuários em produção.
 
 ---
@@ -92,7 +93,7 @@ flowchart TD
 ### Fase 2 — Fila Integrada, `waiting_gpu`, Heartbeat e Fix do `idle_reaper` no `m8-voicebox` (Backend)
 **Arquivos:** `m8_satellite/config.py`, `m8_satellite/gpu_coordinator.py`, `m8_satellite/idle_reaper.py`, `m8_satellite/health_ext.py`, `m8_satellite/app.py`, `backend/services/generation.py`, `backend/services/history.py`, `backend/services/task_queue.py`, `backend/models.py`, `backend/routes/tasks.py`.
 
-- [ ] **2.1 Rastreamento de espera e proteção no `GpuCoordinator` (`m8_satellite/gpu_coordinator.py`):**
+- [x] **2.1 Rastreamento de espera e proteção no `GpuCoordinator` (`m8_satellite/gpu_coordinator.py`):**
   - Adicionar `_pending_gpu_calls: int = 0`, `_gpu_was_used: bool = False`, `_held_standalone_leases: set[str]`, e `_external_wait_state: dict[str, Any] | None = None` (`generation_id`, `operation`, `holder_service`, `holder_operation`, `external_waiting`, `since`).
   - Propriedade `has_gpu_work -> bool`: `self._active_gpu_calls > 0 or self._pending_gpu_calls > 0`.
   - Em `gpu_scope(operation, use_gpu=True, generation_id=None)`:
@@ -103,7 +104,7 @@ flowchart TD
     - Marcar `_gpu_was_used = True` ao entrar no uso efetivo da GPU.
     - Em `release_standalone_lease(lease_id)`: usar `asyncio.shield` para não perder a liberação em cancelamento; e **só** disparar `POST {sup_url}/internal/drain` pós-liberação se `waiting_external_other_service > 0` **e** `self._active_gpu_calls == 0` **e** `self._pending_gpu_calls == 0` (ou se houver serviço externo esperando antes do próximo item da fila).
   - Adicionar `await coord.release_all_standalone_leases()` chamado no `lifespan` shutdown do worker (`m8_satellite/app.py`).
-- [ ] **2.2 Fix definitivo no `IdleReaper` (`m8_satellite/idle_reaper.py`):**
+- [x] **2.2 Fix definitivo no `IdleReaper` (`m8_satellite/idle_reaper.py`):**
   - Condição para `idle_timeout`:
     ```python
     cfg.idle_unload_sec > 0
@@ -114,12 +115,12 @@ flowchart TD
   - Garante dois ganhos simultâneos:
     1. **Nunca** mata/recicla o worker enquanto uma geração está aguardando na fila externa (`pending_gpu_calls > 0`) ou rodando (`active_gpu_calls > 0`);
     2. Elimina o loop de reciclagens vazias a cada `45s` quando o worker acabou de subir só com o *Accelerator self-test* e nenhum modelo chegou a ser carregado.
-- [ ] **2.3 Exposição de `waiting_gpu` na API do Voicebox:**
+- [x] **2.3 Exposição de `waiting_gpu` na API do Voicebox:**
   - `backend/services/task_queue.py`: incluir `"waiting_gpu"` em `_force_fail_if_active` e em `startup_cleanup` (se o container reiniciar de fato, recupera limpo).
   - `backend/models.py`: adicionar campo opcional `gpu_wait: Optional[dict] = None` em `HistoryResponse` (retrocompatível, `None` quando não estiver esperando GPU) e campo opcional `gpu_queue: Optional[dict] = None` em `ActiveTasksResponse` (`GET /tasks/active`).
   - `backend/services/history.py` + `backend/routes/tasks.py`: preencher `gpu_wait` no item ativo quando `gen.status == "waiting_gpu"` e `gpu_queue` em `/tasks/active` a partir de `coord.get_external_wait_state()`.
   - `backend/routes/generations.py`: garantir que `POST /generations/{id}/cancel` também cancela gerações em `status == "waiting_gpu"` — o que cancela a task no `task_queue`, fecha o `httpx.AsyncClient` do `/v1/gpu-lock/acquire`, dispara desconexão na `media8-engine` e limpa o waiter instantaneamente!
-- [ ] **2.4 Testes unitários do satélite (`m8_satellite/tests/test_satellite.py`):**
+- [x] **2.4 Testes unitários do satélite (`m8_satellite/tests/test_satellite.py`):**
   - Teste 1: geração aguardando fila externa (`pending_gpu_calls == 1`) por período > `idle_unload_sec` **não** é interrompida pelo `IdleReaper`.
   - Teste 2: `IdleReaper` **não** dispara reciclagem quando nenhum modelo foi carregado (`gpu_was_used == False`).
   - Teste 3: heartbeat renova lease standalone durante geração longa e shutdown libera todos os leases pendentes.
@@ -132,30 +133,30 @@ flowchart TD
 ### Fase 3 — Painel de Fila Integrada na UI do `m8-voicebox` (Frontend)
 **Arquivos:** `app/src/lib/api/types.ts`, `app/src/components/Generation/GenerationQueue.tsx`, `app/src/components/History/HistoryTable.tsx` (ou cards de histórico), `app/src/i18n/locales/pt-BR/translation.json`, `app/src/i18n/locales/en/translation.json`.
 
-- [ ] **3.1 Tipos e helpers:**
+- [x] **3.1 Tipos e helpers:**
   - Adicionar `'waiting_gpu'` ao tipo `GenerationStatus` em `app/src/lib/api/types.ts` e interface `GpuWaitInfo` (`holder_service`, `holder_operation`, `external_waiting`, `since`).
   - Tratar `status === 'waiting_gpu'` como estado ativo (`isActive(g)`) em `GenerationQueue.tsx` e na lista de histórico (mantendo polling de `1.5s` e botão **Cancelar** habilitado).
-- [ ] **3.2 Visual claro no `GenerationQueue.tsx` e no card de histórico:**
+- [x] **3.2 Visual claro no `GenerationQueue.tsx` e no card de histórico:**
   - **No botão da barra inferior (resumo da fila):** quando o item `#1` está em `waiting_gpu`, exibir ícone âmbar (relógio/fila) + resumo claro, ex.: **`Aguardando GPU · 2 na fila`**.
   - **No popover da fila e no card da geração (lateral direita):**
     - Exibir linha de status dedicada: **`Aguardando GPU da Media8 Engine (em uso por hf-renderer)`** (traduzindo nomes amigáveis: `hf-renderer` → `Renderizador de vídeo`, `whisperx` → `m8-WhisperX`, `bgremover` → `Removedor de fundo`, `rea-video` → `Análise de vídeo`).
     - Mostrar os itens `#2`, `#3` logo abaixo como **`Na fila (posição #1, #2)`**.
   - **No botão Cancelar:** permitir cancelar a geração em `waiting_gpu` com 1 clique (liberando imediatamente a vaga na fila externa).
-- [ ] **Portão Fase 3:** build Vite (`bunx --bun vite build`) limpo sem erros de TypeScript ou bundle.
+- [x] **Portão Fase 3:** build Vite (`bunx --bun vite build`) limpo sem erros de TypeScript ou bundle.
 
 ---
 
 ### Fase 4 — Cutover Seguro (Zero Impacto na Produção) e Validação E2E Cruzada
-- [ ] **4.1 Janela de ociosidade confirmada:**
+- [x] **4.1 Janela de ociosidade confirmada:**
   - Confirmar **duas leituras seguidas** (intervalo `10s`) em `GET http://localhost:8780/v1/scheduler` com `active == []` e `waiting == 0`.
   - Confirmar `0` jobs ativos em `GET http://localhost:8780/v1/jobs?status=running` e `waiting_resource`.
-- [ ] **4.2 Backup e tags de rollback:**
+- [x] **4.2 Backup e tags de rollback:**
   - Backup dos `.env` e SQLite (`media8-engine` + `m8-voicebox`) em `C:\Users\Havenox\backups\media8\plano-020-<timestamp>`.
   - Tags Docker de rollback: `m8-media8-engine:rollback-pre-plano020` e `m8-voicebox:rollback-pre-plano020`.
-- [ ] **4.3 Cutover em ordem (`media8-engine 1.11.0` primeiro, `m8-voicebox` depois):**
+- [x] **4.3 Cutover em ordem (`media8-engine 1.11.0` primeiro, `m8-voicebox` depois):**
   - `C:\Users\Havenox\aplicacoes\media8-engine`: `git pull --ff-only`, recriar **somente** `media8-engine`, validar `GET /health` (`1.11.0`, `7/7` satélites) e `docker exec media8-engine pytest -q`.
   - `C:\Users\Havenox\aplicacoes\m8-voicebox`: `git pull --ff-only`, `docker compose up -d --build`, validar `GET /health` (`healthy`) e `docker exec m8-voicebox pytest -v m8_satellite/tests`.
-- [ ] **4.4 Ensaio real de concorrência controlada na RTX 5070 (com produção ociosa):**
+- [x] **4.4 Ensaio real de concorrência controlada na RTX 5070 (com produção ociosa):**
   - **Teste A (espera > 45s sem morrer):** adquirir um lease temporário na `media8-engine` por `55s` (> `M8_IDLE_UNLOAD_SEC=45s`), disparar 2 gerações no `m8-voicebox` (`OmniVoice` em `pt-BR`), verificar que:
     1. A 1ª entra em `status == "waiting_gpu"` com `gpu_wait.holder_service` preenchido;
     2. A 2ª fica na fila interna (`queue_position == 1`) sem criar um 2º waiter na engine;
@@ -163,16 +164,16 @@ flowchart TD
     4. Ao liberar o lease simulado, as 2 gerações executam e completam `200 OK` na sequência, sem erro!
   - **Teste B (cancelamento / desconexão sem lease fantasma):** adquirir lease externo, disparar geração no `m8-voicebox` e cancelar enquanto está em `waiting_gpu` → confirmar `scheduler.waiting == 0` imediatamente e `0` leases fantasmas ao liberar o lock!
   - **Teste C (purga pós-ensaio):** apagar as gerações de ensaio do teste A/B e confirmar `vram_free` restaurado após o idle unload.
-- [ ] **4.5 Fechamento documental:**
+- [x] **4.5 Fechamento documental:**
   - Atualizar este plano marcando `[x]` em cada item, criar o estudo de caso em `docs/implementations/plano-020-m8-voicebox-fila-integrada-e-blindagem-gpu.md`, atualizar `Havenox-PC/servicos/m8-voicebox.md` e `Havenox-PC/docs/logs/action-log.md`.
 
 ---
 
 ## 4. Critérios de Aceite
 
-- [ ] `media8-engine 1.11.0` publicada com desconexão limpa em `/v1/gpu-lock/acquire`, `POST /v1/gpu-lock/heartbeat` e proteção de leases `managed=True`.
-- [ ] `m8-voicebox` em produção com `pending_gpu_calls`, heartbeat `25s` / TTL `90s`, cleanup no shutdown e `IdleReaper` sem reciclar worker durante espera nem sem modelos carregados.
-- [ ] Enfileirar 3 gerações na UI do `m8-voicebox` com a engine ocupada coloca apenas a `#1` na fila externa da engine e exibe **`Aguardando GPU · Media8 Engine ocupada por ...`** no painel da fila e no card da geração.
-- [ ] Espera > `45s` na fila externa **nunca** mais gera `Server was shut down during generation`.
-- [ ] Cancelar ou reiniciar o worker durante a espera deixa **zero** leases fantasmas no `/v1/scheduler`.
-- [ ] Zero impacto em projetos reais (`D:\M8StudioData`), jobs legados, `hf-renderer` e demais satélites.
+- [x] `media8-engine 1.11.0` publicada com desconexão limpa em `/v1/gpu-lock/acquire`, `POST /v1/gpu-lock/heartbeat` e proteção de leases `managed=True`.
+- [x] `m8-voicebox` em produção com `pending_gpu_calls`, heartbeat `25s` / TTL `90s`, cleanup no shutdown e `IdleReaper` sem reciclar worker durante espera nem sem modelos carregados.
+- [x] Enfileirar 3 gerações na UI do `m8-voicebox` com a engine ocupada coloca apenas a `#1` na fila externa da engine e exibe **`Aguardando GPU · Media8 Engine ocupada por ...`** no painel da fila e no card da geração.
+- [x] Espera > `45s` na fila externa **nunca** mais gera `Server was shut down during generation`.
+- [x] Cancelar ou reiniciar o worker durante a espera deixa **zero** leases fantasmas no `/v1/scheduler`.
+- [x] Zero impacto em projetos reais (`D:\M8StudioData`), jobs legados, `hf-renderer` e demais satélites.
