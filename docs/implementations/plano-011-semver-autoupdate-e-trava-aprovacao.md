@@ -37,3 +37,12 @@ A engine `3759df4` foi implantada em 11/12/2026, às 05h17 no horário de São P
 A suíte passou 106 testes no container da engine e 20 no cliente. Os testes cobriram mudança na fila, conflito por hash, bloqueios de autopilot e atualização com Git local. Em produção, um projeto efêmero confirmou `approval_required` em REST e MCP, `approval_stale` após edição de HTML, `autopilot_authorization_required` e `visual_qa_required`. O fixture foi removido e os seis satélites estavam disponíveis.
 
 A tag `m8-media8-engine:rollback-pre-plano011` guarda a imagem anterior `f6b87df83dbf`. A cópia do código vinculado à imagem anterior e do SQLite ficou no backup `plano-011-20261211-051723`.
+
+## Endurecimento v1.6.1 (auto-update resiliente e política de rede/sandbox)
+
+Após incidentes em sessões do Codex rodando em sandbox sem rede (`network_access: false`) e bloqueios de auto-update por pastas locais não rastreadas (`projetos/`, `.production/`) somados a timeout curto (`4s`) de `git fetch`, o cliente `1.6.1` foi endurecido:
+
+- **Auto-update ativo por padrão (`M8_AUTO_UPDATE=on`):** `cmd_check` e `.env.example` usam `on` por padrão.
+- **Convivência com arquivos locais de trabalho:** `.gitignore` passa a ignorar `projetos/`, `.production/`, `prontos/`, `entregas/` e `tmp/`; `m8_update.py` verifica apenas arquivos rastreados alterados (`--untracked-files=no`) e colisões diretas entre arquivos não rastreados e os caminhos modificados pelo commit alvo.
+- **Timeout resiliente e fallback local:** `git fetch` usa `15s` no `check` e `30s` no `update` (configurável via `M8_UPDATE_TIMEOUT`). Em falha transitória do fetch remoto, se `origin/main` já baixado localmente for um avanço fast-forward válido, o atualizador conclui a atualização e registra `fetch_warning`.
+- **Diagnóstico e política obrigatória de rede/sandbox:** `check` e `update` emitem `health_error` e `network_hint` quando `/health` falha, e tanto `AGENTS.md` quanto `.agents/skills/editar-video-m8/SKILL.md` passam a exigir execução fora de sandbox sem rede antes de qualquer conclusão de indisponibilidade.
