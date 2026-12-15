@@ -21,3 +21,4 @@
 | [Plano 019](implementations/plano-019-satelite-m8-voicebox.md) | Sétimo satélite `m8-voicebox` (:8795), 49 tools MCP, `Brand-Kit.voice` e reciclagem CUDA (Fase 4B) |
 | [Plano 020](implementations/plano-020-m8-voicebox-fila-integrada-e-blindagem-gpu.md) | Fila integrada `m8-voicebox` ↔ `media8-engine`, status `waiting_gpu`, heartbeat `90s`/`25s`, fix `IdleReaper` e blindagem contra leases fantasmas |
 | [Plano 021](implementations/plano-021-serializacao-render-hf-4-workers.md) | Serialização do `render_hf` (`SCHEDULER_MAX_RENDER_HF=1` + `PRODUCER_MAX_CONCURRENT_RENDERS=1`) com `4` GPU chunk-workers dedicados e `nvenc_fast=4` |
+| [Plano 023](implementations/plano-023-blindagem-nvenc-fallback-libx264.md) | Pré-validação NVENC no boot (`nvencGuardProtocol: 1`), `nvenc-guard.mjs` via `registerHooks`, `HF_REQUIRE_NVENC=true` e telemetria por chunk |

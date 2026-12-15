@@ -1,6 +1,6 @@
 # Plano 023 — Diagnóstico Forense e Blindagem NVENC contra Fallback Silencioso para `libx264`
 
-- **Status:** Planejado (`2026-12-15`) — diagnóstico forense concluído; aguardando autorização de implementação
+- **Status:** Concluído (`2026-12-15`) — implantado e validado em produção ([Registro de implantação](../implementations/plano-023-blindagem-nvenc-fallback-libx264.md))
 - **Data:** `2026-12-15`
 - **Origem:** Prioridade 2A derivada do [Plano 021](021-serializacao-render-hf-4-workers.md)
 - **Contrato aplicável:** Regra **GPU / CUDA / NVENC FIRST** ([AGENTS.md](../../AGENTS.md)) — executar H.264 com NVENC primeiro e registrar `encoder_used` e `gpu_fallback_reason` ao recorrer à CPU.
@@ -124,26 +124,26 @@ Seguindo o padrão já validado no [Plano 013B](../implementations/plano-013b-ch
 ## 5. Fases de Execução e Portões
 
 ### Fase 1 — Artefatos Versionados e Testes Node do `nvenc-guard`
-- [ ] **1.1** Criar `scripts/hf_renderer_nvenc/` contendo `nvenc-guard.mjs`, patches de `entrypoint.mjs` e `chunk-worker.mjs`, e `sha256.json`.
-- [ ] **1.2** Adicionar testes unitários Node validando: verificação de `SOURCE_SHA256`, curto-circuito sem probe quando pré-validado, elevação de timeout + não-cache de `null` no caminho dinâmico, e detecção de `encoder_mismatch` em `aggregateChunkPerf`.
+- [x] **1.1** Criar `scripts/hf_renderer_nvenc/` contendo `nvenc-guard.mjs`, patches de `entrypoint.mjs` e `chunk-worker.mjs`, e `sha256.json`.
+- [x] **1.2** Adicionar testes unitários Node validando: verificação de `SOURCE_SHA256`, curto-circuito sem probe quando pré-validado, elevação de timeout + não-cache de `null` no caminho dinâmico, e detecção de `encoder_mismatch` em `aggregateChunkPerf`.
 
 ### Fase 2 — Telemetria na `media8-engine`
-- [ ] **2.1** Atualizar `src/media8_engine/clients.py` para registrar `encoder_used`, `encoder_mismatch` e `gpu_fallback_reason` a partir do payload retornado pelo `hf-renderer`.
-- [ ] **2.2** Adicionar testes em `tests/` cobrindo extração e propagação de `encoder_used` / `gpu_fallback_reason` (com bump SemVer adequado em `__init__.py` conforme `AGENTS.md`).
+- [x] **2.1** Atualizar `src/media8_engine/clients.py` para registrar `encoder_used`, `encoder_mismatch` e `gpu_fallback_reason` a partir do payload retornado pelo `hf-renderer`.
+- [x] **2.2** Adicionar testes em `tests/` cobrindo extração e propagação de `encoder_used` / `gpu_fallback_reason` (com bump SemVer adequado em `__init__.py` conforme `AGENTS.md`).
 
 ### Fase 3 — Cutover Seguro em Produção
-- [ ] **3.1** Dupla checagem de ociosidade (`busy=false`, `waiting=0`, `activeRenders=0`, `activeChunkSlots=0`) e backup verificado com SHA-256 em `C:\Users\Havenox\backups\media8\plano-023-<YYYYMMDD-HHMMSS>\`.
-- [ ] **3.2** Aplicar patches em `C:\Users\Havenox\aplicacoes\hyperframes\renderer\` validando hashes `before`/`after`, adicionar `HYPERFRAMES_DEBUG_GPU_PROBE=1` e `HF_REQUIRE_NVENC=true` em `C:\Users\Havenox\aplicacoes\hyperframes\.env`, e reiniciar `HyperFrames-Renderer-Native` (preservando `hf-studio` `:3010`).
-- [ ] **3.3** Publicar atualização da `media8-engine` (commit + push → `git pull --ff-only` → `docker compose up -d --no-deps --force-recreate media8-engine`) e validar `pytest` isolado (`100%` verde) + `m8.py check` (`7/7` satélites).
+- [x] **3.1** Dupla checagem de ociosidade (`busy=false`, `waiting=0`, `activeRenders=0`, `activeChunkSlots=0`) e backup verificado com SHA-256 em `C:\Users\Havenox\backups\media8\plano-023-<YYYYMMDD-HHMMSS>\`.
+- [x] **3.2** Aplicar patches em `C:\Users\Havenox\aplicacoes\hyperframes\renderer\` validando hashes `before`/`after`, adicionar `HYPERFRAMES_DEBUG_GPU_PROBE=1` e `HF_REQUIRE_NVENC=true` em `C:\Users\Havenox\aplicacoes\hyperframes\.env`, e reiniciar `HyperFrames-Renderer-Native` (preservando `hf-studio` `:3010`).
+- [x] **3.3** Publicar atualização da `media8-engine` (commit + push → `git pull --ff-only` → `docker compose up -d --no-deps --force-recreate media8-engine`) e validar `pytest` isolado (`100%` verde) + `m8.py check` (`7/7` satélites).
 
 ### Fase 4 — Validação Real em Produção
-- [ ] **4.1** Executar renders/lote real após o cutover e verificar:
+- [x] **4.1** Executar renders/lote real após o cutover e verificar:
   - `perf.chunks[0..3]` todos com `encoder.codec == "h264_nvenc"` e `encoder_mismatch == false`;
   - `0` ocorrências de `x264 - core` nos MP4s entregues;
   - `encodeMs` do Chunk 0 normalizado na faixa NVENC (`~4–20 s`, sem picos de `40–85 s` de `libx264`).
 
 ### Fase 5 — Encerramento Documental
-- [ ] **5.1** Criar estudo de caso `docs/implementations/plano-023-blindagem-nvenc-fallback-libx264.md`, atualizar índices na engine e atualizar fichas/save-state/action-log em `G:\DEV\Havenox-PC\`.
+- [x] **5.1** Criar estudo de caso `docs/implementations/plano-023-blindagem-nvenc-fallback-libx264.md`, atualizar índices na engine e atualizar fichas/save-state/action-log em `G:\DEV\Havenox-PC\`.
 
 ---
 
