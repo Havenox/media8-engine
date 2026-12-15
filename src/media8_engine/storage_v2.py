@@ -10,6 +10,7 @@ import secrets
 import shutil
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -114,26 +115,47 @@ def _delete_exclusive(client, bucket, path):
 
 def assert_no_inbox_dependents(settings, slug):
     """Call under the exclusive dependencies fence immediately before removal."""
-    dependents = []
-    for project in sorted(settings.projects_dir.iterdir()):
-        if not project.is_dir() or project.name.casefold() == slug.casefold() or project.name.startswith("."):
-            continue
+    target = slug.casefold()
+    slug_bytes = target.encode("utf-8")
+    projects = [
+        project for project in sorted(settings.projects_dir.iterdir())
+        if project.is_dir() and project.name.casefold() != target and not project.name.startswith(".")
+    ]
+    if not projects:
+        return
+
+    def scan_project(project: Path) -> str | None:
         def propagate(error):
             raise error
 
-        def documents():
-            for folder, dirs, files in os.walk(project, followlinks=False, onerror=propagate):
-                if Path(folder) == project / "hf":
-                    # Producer runtime caches are not authored dependencies.
-                    dirs[:] = [d for d in dirs if d not in (".hyperframes", ".transcode-cache")]
-                for name in files:
-                    item = Path(folder) / name
-                    if item.suffix.lower() in fmt.DOC:
-                        yield {"path": item.relative_to(project).as_posix(), "type": "file"}
+        for folder, dirs, files in os.walk(project, followlinks=False, onerror=propagate):
+            if Path(folder) == project / "hf":
+                # Producer runtime caches are not authored dependencies.
+                dirs[:] = [d for d in dirs if d not in (".hyperframes", ".transcode-cache")]
+            for name in files:
+                item = Path(folder) / name
+                if item.suffix.lower() not in fmt.DOC:
+                    continue
+                rel = item.relative_to(project).as_posix()
+                if rel == "recipe/source_links.json" or rel.startswith(("recipe/docs/", "recipe/imports/")):
+                    continue
+                raw = item.read_bytes()
+                lower = raw.lower()
+                if b"inbox" not in lower:
+                    continue
+                if slug_bytes not in lower and b"%" not in raw:
+                    continue
+                links = fmt.dependencies(project, [{"path": rel, "type": "file"}], slug=project.name)["inbox_projects"]
+                if any(ref["slug"].casefold() == target for ref in links):
+                    return project.name
+        return None
 
-        links = fmt.dependencies(project, documents())["inbox_projects"]
-        if any(ref["slug"].casefold() == slug.casefold() for ref in links):
-            dependents.append(project.name)
+    if len(projects) == 1:
+        hit = scan_project(projects[0])
+        dependents = [hit] if hit else []
+    else:
+        with ThreadPoolExecutor(max_workers=min(8, len(projects))) as pool:
+            dependents = sorted(name for name in pool.map(scan_project, projects) if name)
     if dependents:
         raise StorageConflict("Inbox referenciado por projetos HOT: " + ", ".join(dependents))
 
@@ -271,7 +293,7 @@ class StorageV2:
     def _commit(self, record):
         if record["tier"] == "COLD":
             # Publishing COLD can release previous WARM roots for this slug.
-            with fence(self.settings.state_dir, "dependencies"):
+            with fence(self.settings.state_dir, "dependencies", timeout=5.0):
                 assert_no_inbox_dependents(self.settings, record["slug"])
                 self.catalog.commit(record)
         else:
@@ -282,7 +304,7 @@ class StorageV2:
         if record["cleanup_hot"]:
             source = self.settings.projects_dir / slug
             removal = self.settings.m8_studio_data / ".staging" / ("remove-" + record["snapshot_id"])
-            with fence(self.settings.state_dir, "dependencies"):
+            with fence(self.settings.state_dir, "dependencies", timeout=5.0):
                 if source.exists():
                     if removal.exists():
                         raise StorageConflict("Origem HOT e staging de remoção coexistem")
@@ -339,7 +361,7 @@ class StorageV2:
         source = self.settings.projects_dir / slug
         tree = fmt.inventory(source)
         initial = _fingerprint(tree)
-        with fence(self.settings.state_dir, "dependencies"):
+        with fence(self.settings.state_dir, "dependencies", timeout=5.0):
             assert_no_inbox_dependents(self.settings, slug)
         selected = fmt.cold_tree(tree, keep_renders) if target == "COLD" else tree
         with self._stage() as directory:
@@ -475,7 +497,7 @@ class StorageV2:
     def gc(self, *, dry_run=True, now=None):
         now = time.time() if now is None else now
         settings = self.settings
-        with fence(settings.state_dir, "cas"), fence(settings.state_dir, "dependencies"):
+        with fence(settings.state_dir, "cas"), fence(settings.state_dir, "dependencies", timeout=5.0):
             live = self.live_blobs()
             bucket = self.bucket("WARM")
             objects = set()

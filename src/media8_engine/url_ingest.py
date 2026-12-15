@@ -205,7 +205,7 @@ async def handle_ingest_url(
     project_slug = req.project_id.strip() if req.project_id else None
     if not project_slug or any(c in project_slug for c in ("/", "\\", "..")):
         raise HTTPException(400, detail="project_id válido é obrigatório para intents save_*.")
-    with mutation(settings, project_slug):
+    with mutation(settings, project_slug, hold_dependencies=False):
         proj = transfer.ensure_project_hot_for_write(settings, project_slug).resolve()
         project_id = proj.name
 

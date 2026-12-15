@@ -181,7 +181,7 @@ class VoiceboxService:
         clean_pid: str | None = None
         if project_id and project_id.strip():
             clean_pid = project_id.strip()
-            with mutation(self.settings, clean_pid):
+            with mutation(self.settings, clean_pid, hold_dependencies=False):
                 proj = transfer.ensure_project_hot_for_write(self.settings, clean_pid).resolve()
 
         voice_cfg: dict[str, Any] = {}
@@ -283,7 +283,7 @@ class VoiceboxService:
                         cpu_pool=self.portaria_cpu,
                         provenance=provenance,
                     )
-                    with mutation(self.settings, clean_pid):
+                    with mutation(self.settings, clean_pid, hold_dependencies=False):
                         _record_voice_provenance(
                             proj,
                             {
@@ -429,7 +429,7 @@ class VoiceboxService:
         overwrite: bool = False,
         portaria_normalize: media_portaria.Normalize = "auto",
     ) -> dict[str, Any]:
-        with mutation(self.settings, project_id):
+        with mutation(self.settings, project_id, hold_dependencies=False):
             proj = transfer.ensure_project_hot_for_write(self.settings, project_id).resolve()
         src = (proj / source_rel).resolve()
         if src != proj and proj not in src.parents:
@@ -541,7 +541,7 @@ class VoiceboxService:
         proj: Path | None = None
         clean_pid = project_id.strip() if project_id and project_id.strip() else None
         if clean_pid:
-            with mutation(self.settings, clean_pid):
+            with mutation(self.settings, clean_pid, hold_dependencies=False):
                 proj = transfer.ensure_project_hot_for_write(self.settings, clean_pid).resolve()
 
         stack, resp = await self.session.open_story_export_stream(story_id, fmt=fmt, chapters=chapters)
@@ -565,7 +565,7 @@ class VoiceboxService:
                     cpu_pool=self.portaria_cpu,
                     provenance={"origin": "m8-voicebox-story", "story_id": story_id, "format": fmt, "chapters": chapters},
                 )
-                with mutation(self.settings, clean_pid):
+                with mutation(self.settings, clean_pid, hold_dependencies=False):
                     _record_voice_provenance(
                         proj,
                         {
@@ -703,7 +703,7 @@ class VoiceboxService:
         proj: Path | None = None
         clean_pid = project_id.strip() if project_id and project_id.strip() else None
         if clean_pid:
-            with mutation(self.settings, clean_pid):
+            with mutation(self.settings, clean_pid, hold_dependencies=False):
                 proj = transfer.ensure_project_hot_for_write(self.settings, clean_pid).resolve()
 
         try:
@@ -752,7 +752,7 @@ class VoiceboxService:
                             "format": fmt,
                         },
                     )
-                    with mutation(self.settings, clean_pid):
+                    with mutation(self.settings, clean_pid, hold_dependencies=False):
                         _record_voice_provenance(
                             proj,
                             {

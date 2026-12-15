@@ -133,7 +133,7 @@ class Catalog:
 
     @contextmanager
     def update(self):
-        with mutation(self.settings, self.project_id):
+        with mutation(self.settings, self.project_id, hold_dependencies=False):
             self.validate()
             with self.lock():
                 yield
@@ -175,7 +175,7 @@ class Catalog:
 
     def reconcile(self) -> None:
         if any(self.pending_intents()):
-            with mutation(self.settings, self.project_id), transfer._identity_lock(self.settings, self.project):
+            with mutation(self.settings, self.project_id, hold_dependencies=False), transfer._identity_lock(self.settings, self.project):
                 self.recover_locked()
 
     def recover_locked(self) -> None:

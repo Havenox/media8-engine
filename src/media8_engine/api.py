@@ -50,7 +50,7 @@ from fastapi.exceptions import RequestValidationError
 from media8_engine.resident_gpu import ResidentGpuLane
 from media8_engine.scheduler import ResourceScheduler
 from media8_engine.storage_format import StorageIntegrityError
-from media8_engine.storage_guard import StorageConflict, guarded_work, mutation
+from media8_engine.storage_guard import StorageConflict, StorageUnavailable, guarded_work, mutation
 from media8_engine.storage_v2 import StorageV2
 from media8_engine.voicebox_api import create_voicebox_router
 from media8_engine.voicebox_client import VoiceboxSession
@@ -214,6 +214,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.exception_handler(StorageIntegrityError)
     async def storage_refused(_request, exc):
         return JSONResponse(status_code=409, content={"detail": str(exc)})
+
+    @app.exception_handler(StorageUnavailable)
+    async def storage_unavailable(_request, exc):
+        return JSONResponse(status_code=503, content={"detail": str(exc)})
 
     @app.exception_handler(clients.DownloaderProxyError)
     async def _downloader_proxy_err(_req: Request, exc: clients.DownloaderProxyError):

@@ -409,7 +409,7 @@ class DriveIngestion:
             if entry["status"] != "ingested":
                 entry["updated_at"] = timestamp()
                 with suppress(DriveError, StorageConflict):
-                    with mutation(self.settings, catalog.project_id):
+                    with mutation(self.settings, catalog.project_id, hold_dependencies=False):
                         catalog.validate()
                         catalog.update_items([entry])
             progress()
@@ -514,7 +514,7 @@ class DriveIngestion:
             if not matched:
                 continue
             path, fingerprint = matched
-            with mutation(self.settings, catalog.project_id), transfer._identity_lock(self.settings, catalog.project):
+            with mutation(self.settings, catalog.project_id, hold_dependencies=False), transfer._identity_lock(self.settings, catalog.project):
                 publication.checkpoint()
                 publication.validate()
                 try:

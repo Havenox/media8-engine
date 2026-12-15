@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from media8_engine.config import Settings
-from .storage_guard import fence
+from .storage_guard import StorageUnavailable, fence
 from .storage_v2 import StorageV2, assert_no_inbox_dependents, prefix as v2_prefix
 
 TierState = Literal["HOT", "WARM", "COLD"]
@@ -74,12 +74,12 @@ def _create_s3_client(settings: Settings, *, catalog_only: bool = False) -> Any:
     import boto3
     from botocore.config import Config
 
-    catalog_options = {"connect_timeout": 5, "read_timeout": 10} if catalog_only else {}
     cfg = Config(
-        **catalog_options,
+        connect_timeout=5,
+        read_timeout=10 if catalog_only else 60,
         signature_version="s3v4",
         s3={"addressing_style": "path" if settings.s3_force_path_style else "virtual"},
-        retries={"max_attempts": 1 if catalog_only else 5, "mode": "standard"},
+        retries={"max_attempts": 1 if catalog_only else 3, "mode": "standard"},
     )
     return boto3.client(
         "s3",
@@ -89,6 +89,15 @@ def _create_s3_client(settings: Settings, *, catalog_only: bool = False) -> Any:
         aws_secret_access_key=secret_key,
         config=cfg,
     )
+
+
+def _s3_probe_client(settings: Settings, s3_client: Any | None) -> Any:
+    if s3_client is not None:
+        return s3_client
+    try:
+        return _create_s3_client(settings, catalog_only=True)
+    except TypeError:
+        return _create_s3_client(settings)
 
 
 def _s3_transfer_config() -> Any:
@@ -758,7 +767,7 @@ def transition_tier(
             else:
                 integrity = storage.archive_remote(project_id, target_tier, keep_renders_in_cold, record=records[0])
         elif target_tier == "HOT":
-            with fence(settings.state_dir, "dependencies"):
+            with fence(settings.state_dir, "dependencies", timeout=5.0):
                 result = _transition_legacy(settings, project_id, target_tier, s3_client=client)
             return {**result, "provenance": "legacy", "original_inputs_attested": False}
         else:
@@ -844,6 +853,13 @@ def verify_hydrate_inputs(
     }
 
 
+def _append_purge_audit(settings: Settings, payload: dict[str, Any]) -> None:
+    settings.state_dir.mkdir(parents=True, exist_ok=True)
+    with (settings.state_dir / "purge_audit.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        fh.flush()
+
+
 def _purge_legacy(
     settings: Settings,
     project_id: str,
@@ -868,18 +884,20 @@ def _purge_legacy(
         deleted_cnt, freed_b = _s3_delete_prefix_verified(client, bucket, project_id)
         freed_mb = round(freed_b / (1024 * 1024), 2)
         purged_path = f"s3://{bucket}/{project_id} ({deleted_cnt} objetos)"
+        for extra_tier in ("WARM", "COLD"):
+            b = _s3_bucket_for_tier(settings, extra_tier)  # type: ignore[arg-type]
+            if b != bucket and _s3_prefix_exists(client, b, project_id):
+                _s3_delete_prefix_verified(client, b, project_id)
     else:
         assert root is not None
+        if use_s3 and client is not None:
+            for extra_tier in ("WARM", "COLD"):
+                b = _s3_bucket_for_tier(settings, extra_tier)  # type: ignore[arg-type]
+                if _s3_prefix_exists(client, b, project_id):
+                    _s3_delete_prefix_verified(client, b, project_id)
         freed_mb = round(_dir_size_bytes(root) / (1024 * 1024), 2)
         shutil.rmtree(root)
         purged_path = str(root)
-
-    # Limpa também resquícios em outros buckets se existir
-    if use_s3 and client is not None:
-        for extra_tier in ("WARM", "COLD"):
-            b = _s3_bucket_for_tier(settings, extra_tier)  # type: ignore[arg-type]
-            if _s3_prefix_exists(client, b, project_id):
-                _s3_delete_prefix_verified(client, b, project_id)
 
     audit = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -890,18 +908,17 @@ def _purge_legacy(
         "freed_mb": freed_mb,
         "path": purged_path,
     }
-    settings.state_dir.mkdir(parents=True, exist_ok=True)
-    with (settings.state_dir / "purge_audit.jsonl").open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(audit, ensure_ascii=False) + "\n")
+    _append_purge_audit(settings, audit)
     return audit
 
 
 def purge_total(settings: Settings, project_id: str, *, confirm: bool, confirm_slug: str, s3_client=None):
+    from botocore.exceptions import BotoCoreError, ClientError
     from .drive_catalog import forget_project
 
     if not confirm or confirm_slug != project_id:
         raise PermissionError("PURGE_TOTAL exige confirm=True e confirm_slug exatamente igual ao project_id")
-    _project_paths(settings, project_id)
+    paths = _project_paths(settings, project_id)
     if not _is_s3_backend(settings):
         with fence(settings.state_dir, "project:" + project_id.casefold()):
             result = _purge_legacy(settings, project_id, confirm=confirm, confirm_slug=confirm_slug)
@@ -909,32 +926,105 @@ def purge_total(settings: Settings, project_id: str, *, confirm: bool, confirm_s
             return result
     if project_id.casefold() == "v2":
         raise ValueError("Slug reservado para o namespace de storage v2")
-    client = s3_client or _create_s3_client(settings)
+    client = _s3_probe_client(settings, s3_client)
     storage = StorageV2(settings, client)
-    with fence(settings.state_dir, "project:" + project_id.casefold()), fence(settings.state_dir, "cas"), fence(settings.state_dir, "dependencies"):
+    with fence(settings.state_dir, "project:" + project_id.casefold()), fence(settings.state_dir, "cas"):
         storage.recover_workspaces()
-        assert_no_inbox_dependents(settings, project_id)
+        hot_dir = paths["hot"]
         if not storage.catalog.rows(project_id):
-            result = _purge_legacy(settings, project_id, confirm=confirm, confirm_slug=confirm_slug, s3_client=client)
+            if hot_dir.exists():
+                with fence(settings.state_dir, "dependencies", timeout=5.0):
+                    assert_no_inbox_dependents(settings, project_id)
+                    freed_mb = round(_dir_size_bytes(hot_dir) / (1024 * 1024), 2)
+                    staged = settings.m8_studio_data / ".staging" / f"purge-{project_id}-{uuid.uuid4().hex[:8]}"
+                    staged.parent.mkdir(parents=True, exist_ok=True)
+                    hot_dir.rename(staged)
+
+                s3_warning = None
+                try:
+                    for extra_tier in ("WARM", "COLD"):
+                        b = _s3_bucket_for_tier(settings, extra_tier)  # type: ignore[arg-type]
+                        if _s3_prefix_exists(client, b, project_id):
+                            _s3_delete_prefix_verified(client, b, project_id)
+                except (BotoCoreError, ClientError, OSError, RuntimeError):
+                    s3_warning = (
+                        "Catálogo S3 indisponível; apenas a cópia HOT local foi removida. "
+                        "Verifique eventuais resquícios legados em WARM/COLD quando o S3 voltar."
+                    )
+
+                shutil.rmtree(staged)
+                forget_project(settings, project_id)
+                audit: dict[str, Any] = {
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "action": "PURGE_TOTAL",
+                    "project_id": project_id,
+                    "tier": "HOT",
+                    "backend": "local-ssd",
+                    "freed_mb": freed_mb,
+                    "path": str(hot_dir),
+                }
+                if s3_warning is not None:
+                    audit.update(degraded=True, s3_cleanup_skipped=True, storage_warning=s3_warning)
+                _append_purge_audit(settings, audit)
+                return audit
+
+            try:
+                result = _purge_legacy(settings, project_id, confirm=confirm, confirm_slug=confirm_slug, s3_client=client)
+            except (BotoCoreError, ClientError, OSError) as exc:
+                raise StorageUnavailable("Storage S3 indisponível para localizar ou purgar projeto remoto.") from exc
             forget_project(settings, project_id)
             return result
-        legacy = _locate_project(settings, project_id, s3_client=client)
-        status = project_storage_status(settings, project_id, s3_client=client) if (
-            legacy or storage.catalog.active(project_id)
-        ) else None
-        audit = {"timestamp": datetime.now(timezone.utc).isoformat(), "action": "PURGE_TOTAL",
-                 "project_id": project_id, "tier": status["tier"] if status else None,
-                 "backend": "s3", "path": status["path"] if status else "v2",
-                 "freed_mb": None, "cas_physical_deleted": 0}
-        with (settings.state_dir / "purge_audit.jsonl").open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps({**audit, "phase": "intent"}, ensure_ascii=False) + "\n")
-            fh.flush()
-        storage.purge(project_id)
-        if legacy and legacy[2] == "local":
+
+        try:
+            legacy = _locate_project(settings, project_id, s3_client=client)
+            status = project_storage_status(settings, project_id, s3_client=client) if (
+                legacy or storage.catalog.active(project_id)
+            ) else None
+            _s3_prefix_exists(client, settings.s3_bucket_warm.strip(), project_id)
+            _s3_prefix_exists(client, settings.s3_bucket_cold.strip(), project_id)
+        except (BotoCoreError, ClientError, OSError) as exc:
+            raise StorageUnavailable(
+                "Storage S3 indisponível para purgar gerações remotas. Nenhum dado local foi removido."
+            ) from exc
+
+        staged_v2: Path | None = None
+        with fence(settings.state_dir, "dependencies", timeout=5.0):
+            assert_no_inbox_dependents(settings, project_id)
+            if hot_dir.exists():
+                staged_v2 = settings.m8_studio_data / ".staging" / f"purge-{project_id}-{uuid.uuid4().hex[:8]}"
+                staged_v2.parent.mkdir(parents=True, exist_ok=True)
+                hot_dir.rename(staged_v2)
+
+        audit = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "action": "PURGE_TOTAL",
+            "project_id": project_id,
+            "tier": status["tier"] if status else None,
+            "backend": "s3",
+            "path": status["path"] if status else "v2",
+            "freed_mb": None,
+            "cas_physical_deleted": 0,
+        }
+        _append_purge_audit(settings, {**audit, "phase": "intent"})
+        try:
+            storage.purge(project_id)
+            for bucket in (settings.s3_bucket_warm, settings.s3_bucket_cold):
+                _s3_delete_prefix_verified(client, bucket, project_id)
+        except (BotoCoreError, ClientError, OSError) as exc:
+            if staged_v2 is not None and staged_v2.exists() and not hot_dir.exists():
+                staged_v2.rename(hot_dir)
+            raise StorageUnavailable(
+                "Storage S3 indisponível para purgar gerações remotas. Nenhum dado local foi removido."
+            ) from exc
+        except BaseException:
+            if staged_v2 is not None and staged_v2.exists() and not hot_dir.exists():
+                staged_v2.rename(hot_dir)
+            raise
+
+        if staged_v2 is not None and staged_v2.exists():
+            shutil.rmtree(staged_v2)
+        elif legacy and legacy[2] == "local" and legacy[1] is not None and legacy[1].exists():
             shutil.rmtree(legacy[1])
-        for bucket in (settings.s3_bucket_warm, settings.s3_bucket_cold):
-            _s3_delete_prefix_verified(client, bucket, project_id)
         forget_project(settings, project_id)
-        with (settings.state_dir / "purge_audit.jsonl").open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps({**audit, "phase": "completed"}, ensure_ascii=False) + "\n")
+        _append_purge_audit(settings, {**audit, "phase": "completed"})
         return audit

@@ -336,7 +336,7 @@ def _commit_upload(settings, proj, requested, dest, tmp, target, project_id, sha
     role = _role(proj, requested, target)
     mode = facts["normalize_mode"]
     try:
-        with mutation(settings, project_id), _identity_lock(settings, proj):
+        with mutation(settings, project_id, hold_dependencies=False), _identity_lock(settings, proj):
             if not proj.is_dir() or (settings.projects_dir / project_id).resolve() != proj:
                 raise HTTPException(409, detail="Projeto saiu do tier HOT durante o upload.")
             if _resolve_strict(proj, dest) != dest or _resolve_strict(proj, requested) != requested:
@@ -457,7 +457,7 @@ async def finalize_staged_upload(*, settings, proj, dest, target, project_id, tm
     role = _role(proj, dest, target)
     rel = dest.relative_to(proj).as_posix()
     mode, audio_policy = policy_snapshot or media_portaria.policy(settings)
-    with mutation(settings, project_id), _identity_lock(settings, proj):
+    with mutation(settings, project_id, hold_dependencies=False), _identity_lock(settings, proj):
         if publication:
             publication.checkpoint()
             publication.validate()
@@ -509,7 +509,7 @@ async def stream_upload_multipart(
     expected_sha256: str | None = None,
     **portaria,
 ) -> dict[str, Any]:
-    with mutation(settings, project_id):
+    with mutation(settings, project_id, hold_dependencies=False):
         proj = ensure_project_hot_for_write(settings, project_id).resolve()
         dest = _destination(proj, target, subdir, upload.filename)
 
@@ -546,7 +546,7 @@ async def stream_upload_raw(
     expected_sha256: str | None = None,
     **portaria,
 ) -> dict[str, Any]:
-    with mutation(settings, project_id):
+    with mutation(settings, project_id, hold_dependencies=False):
         proj = ensure_project_hot_for_write(settings, project_id).resolve()
         dest = _destination(proj, target, subdir, filename)
     length = request.headers.get("content-length", "")

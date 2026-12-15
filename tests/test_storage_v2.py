@@ -1,6 +1,9 @@
+import asyncio
 import hashlib
 import json
 import os
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -8,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from media8_engine import storage_format as fmt, storage_manager as sm
 from media8_engine.api import create_app
-from media8_engine.storage_guard import StorageConflict, mutation
+from media8_engine.storage_guard import StorageConflict, StorageUnavailable, guarded_work, mutation
 from media8_engine.storage_v2 import StorageV2, blob_key
 from test_storage_s3 import FakeS3Client, _make_settings
 
@@ -265,3 +268,123 @@ def test_existing_blob_is_verified_with_get_and_never_overwritten(tmp_path):
         archive(cfg, client, "guard-get")
     assert client.buckets[cfg.s3_bucket_warm][key][0] == corrupt
     assert (root / "inbox/source.mp4").read_bytes() == raw
+
+
+def test_purge_and_archive_not_blocked_by_unrelated_project_guarded_work(tmp_path):
+    cfg, client = _make_settings(tmp_path), FakeS3Client()
+    plant(cfg, "other-proj", {"recipe/a.json": b"{}"})
+    target = plant(cfg, "target-proj", {"recipe/a.json": b"{}"})
+    archive_target = plant(cfg, "archive-proj", {"recipe/a.json": b"{}"})
+
+    async def scenario():
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def work():
+            started.set()
+            await release.wait()
+            return "done"
+
+        task = asyncio.create_task(guarded_work(cfg, "other-proj", work)())
+        await started.wait()
+        try:
+            with pytest.raises(StorageConflict, match="em uso"):
+                await asyncio.to_thread(purge, cfg, client, "other-proj")
+            res = await asyncio.to_thread(purge, cfg, client, "target-proj")
+            assert res["action"] == "PURGE_TOTAL"
+            assert not target.exists()
+            archived = await asyncio.to_thread(archive, cfg, client, "archive-proj")
+            assert archived["tier"] == "WARM"
+            assert not archive_target.exists()
+        finally:
+            release.set()
+            assert await task == "done"
+
+    asyncio.run(scenario())
+
+
+def test_purge_waits_briefly_for_short_dependencies_mutation(tmp_path):
+    cfg, client = _make_settings(tmp_path), FakeS3Client()
+    plant(cfg, "other-proj", {"recipe/a.json": b"{}"})
+    target = plant(cfg, "target-proj", {"recipe/a.json": b"{}"})
+    entered = threading.Event()
+    errors: list[BaseException] = []
+
+    def hold_short_mutation():
+        try:
+            with mutation(cfg, "other-proj"):
+                entered.set()
+                time.sleep(0.2)
+        except BaseException as exc:
+            errors.append(exc)
+
+    t = threading.Thread(target=hold_short_mutation)
+    t.start()
+    assert entered.wait(timeout=2.0)
+    res = purge(cfg, client, "target-proj")
+    t.join(timeout=2.0)
+    assert not errors
+    assert res["action"] == "PURGE_TOTAL"
+    assert not target.exists()
+
+
+def test_purge_hot_project_succeeds_degraded_when_s3_unavailable(tmp_path):
+    from media8_engine.drive_catalog import state_path
+
+    cfg, client = _make_settings(tmp_path), FakeS3Client()
+    root = plant(cfg, "hot-only", {"recipe/a.json": b"{}"})
+    drive_dir = state_path(cfg, "hot-only")
+    drive_dir.mkdir(parents=True)
+    (drive_dir / "state.json").write_text("{}", encoding="utf-8")
+
+    def offline(**_kwargs):
+        raise OSError("connect timeout")
+
+    client.list_objects_v2 = offline  # type: ignore[method-assign]
+    res = purge(cfg, client, "hot-only")
+    assert res["action"] == "PURGE_TOTAL"
+    assert res["degraded"] is True
+    assert res["s3_cleanup_skipped"] is True
+    assert "Catálogo S3 indisponível" in res["storage_warning"]
+    assert not root.exists()
+    assert not drive_dir.exists()
+    audit_lines = (cfg.state_dir / "purge_audit.jsonl").read_text(encoding="utf-8").splitlines()
+    assert any(json.loads(line)["project_id"] == "hot-only" for line in audit_lines)
+
+
+def test_purge_v2_project_fails_closed_when_s3_unavailable(tmp_path, monkeypatch):
+    cfg, client = _make_settings(tmp_path), FakeS3Client()
+    root = plant(cfg, "v2-hot", {"recipe/a.json": b"{}", "inbox/clip.mp4": b"V" * fmt.LIMIT})
+    archive(cfg, client, "v2-hot")
+    archive(cfg, client, "v2-hot", "HOT")
+    assert root.is_dir()
+
+    class OfflineS3:
+        def list_objects_v2(self, **_kwargs):
+            raise OSError("connect timeout")
+
+        def get_paginator(self, _name):
+            raise OSError("connect timeout")
+
+    monkeypatch.setattr(sm, "_create_s3_client", lambda *a, **k: OfflineS3())
+    with pytest.raises(StorageUnavailable, match="Storage S3 indisponível"):
+        sm.purge_total(cfg, "v2-hot", confirm=True, confirm_slug="v2-hot")
+    assert (root / "recipe/a.json").is_file()
+    assert (root / "inbox/clip.mp4").is_file()
+
+    with TestClient(create_app(cfg)) as http:
+        resp = http.post(
+            "/v1/projects/v2-hot/storage/purge-total",
+            json={"confirm": True, "confirm_slug": "v2-hot"},
+        )
+        assert resp.status_code == 503
+        assert "Storage S3 indisponível" in resp.json()["detail"]
+    assert (root / "recipe/a.json").is_file()
+
+
+def test_assert_no_inbox_dependents_detects_percent_encoded_reference(tmp_path):
+    cfg, client = _make_settings(tmp_path), FakeS3Client()
+    plant(cfg, "target-proj", {"inbox/raw.mp4": b"data"})
+    plant(cfg, "ref-proj", {"recipe/cut.json": b'{"url":"projects%2Ftarget-proj%2Finbox%2Fraw.mp4"}'})
+    with pytest.raises(StorageConflict, match="projetos HOT: ref-proj"):
+        purge(cfg, client, "target-proj")
