@@ -6,6 +6,7 @@ from contextlib import AsyncExitStack
 import asyncio
 import hashlib
 import json
+import logging
 import mimetypes
 import tempfile
 import time
@@ -21,6 +22,7 @@ from media8_engine.gpu_lock import GpuLockManager
 from media8_engine.job_queue import report_job_stage
 
 
+_logger = logging.getLogger(__name__)
 _PRODUCER_EVENT_LIMIT = 64
 _PRODUCER_TIMINGS = (
     "compileOnlyMs", "browserProbeMs", "compileMs", "videoExtractMs", "audioProcessMs",
@@ -32,7 +34,7 @@ _PRODUCER_EVENTS = frozenset({
 })
 
 
-def _producer_performance(perf: dict[str, Any]) -> dict[str, Any]:
+def _producer_performance(perf: dict[str, Any], *, requested_gpu: bool | None = None) -> dict[str, Any]:
     def numeric(source, keys):
         return {key: source[key] for key in keys if type(source.get(key)) in (int, float)}
 
@@ -47,14 +49,59 @@ def _producer_performance(perf: dict[str, Any]) -> dict[str, Any]:
             and type(event.get("durationMs")) in (int, float)
         ]
 
-    chunks = [{**numeric(chunk, ("chunk", "wallMs", "frames", "avgMs")),
-               "stages_ms": stages(chunk), "events": completed_events(chunk.get("events") or [])}
-              for chunk in perf.get("chunks") or [] if isinstance(chunk, dict)]
+    chunks = [
+        {
+            **numeric(chunk, ("chunk", "wallMs", "frames", "avgMs")),
+            **({"encoder": chunk["encoder"]} if isinstance(chunk.get("encoder"), dict) else {}),
+            "stages_ms": stages(chunk),
+            "events": completed_events(chunk.get("events") or []),
+        }
+        for chunk in perf.get("chunks") or []
+        if isinstance(chunk, dict)
+    ]
+    chunk_codecs = [
+        chunk.get("encoder", {}).get("codec")
+        for chunk in perf.get("chunks") or []
+        if isinstance(chunk, dict) and isinstance(chunk.get("encoder"), dict)
+    ]
+    unique_codecs: list[str] = []
+    for codec in chunk_codecs:
+        if isinstance(codec, str) and codec and codec not in unique_codecs:
+            unique_codecs.append(codec)
+    raw_encoder_used = perf.get("encoder_used")
+    if isinstance(raw_encoder_used, str) and raw_encoder_used:
+        encoder_used: str | None = raw_encoder_used
+    elif unique_codecs:
+        encoder_used = "+".join(unique_codecs)
+    else:
+        top_codec = (perf.get("encoder") or {}).get("codec") if isinstance(perf.get("encoder"), dict) else None
+        encoder_used = top_codec if isinstance(top_codec, str) and top_codec else None
+
+    if isinstance(perf.get("encoder_mismatch"), bool):
+        encoder_mismatch = perf["encoder_mismatch"]
+    else:
+        encoder_mismatch = len(unique_codecs) > 1
+
+    raw_fallback = perf.get("gpu_fallback_reason")
+    if isinstance(raw_fallback, str) and raw_fallback:
+        gpu_fallback_reason: str | None = raw_fallback
+    elif requested_gpu is True:
+        observed_codecs = unique_codecs or ([c for c in (encoder_used or "").split("+") if c])
+        if any(c in ("libx264", "libx265") for c in observed_codecs):
+            gpu_fallback_reason = "partial_chunk_cpu_fallback" if encoder_mismatch else "cpu_encoder_used_when_gpu_requested"
+        else:
+            gpu_fallback_reason = None
+    else:
+        gpu_fallback_reason = None
+
     events = (perf.get("observability") or {}).get("events") or []
     return {
         "stages_ms": stages(perf),
         "capture_ms": numeric(perf, ("captureAvgMs", "captureSeekAvgMs", "totalElapsedMs", "totalFrames")),
         "chunks": chunks,
+        "encoder_used": encoder_used,
+        "encoder_mismatch": encoder_mismatch,
+        "gpu_fallback_reason": gpu_fallback_reason,
         "overlap_possible": ["capture_encode", "parallel_chunks"] if len(chunks) > 1 else ["capture_encode"],
         "events_scope": "first_chunk" if len(chunks) > 1 else "render",
         "events": completed_events(events),
@@ -583,11 +630,24 @@ async def render_project_via_hf(
             await asyncio.shield(task)
             raise
 
+    prod_perf = _producer_performance(completed_evt.get("perf") or {}, requested_gpu=gpu)
+    if gpu and (prod_perf.get("gpu_fallback_reason") or prod_perf.get("encoder_mismatch")):
+        _logger.warning(
+            "Render %s concluido com fallback/mismatch de encoder (encoder_used=%s, encoder_mismatch=%s, gpu_fallback_reason=%s)",
+            project_hf_dir.parent.name,
+            prod_perf.get("encoder_used"),
+            prod_perf.get("encoder_mismatch"),
+            prod_perf.get("gpu_fallback_reason"),
+        )
+
     return {
         "output_mp4": str(output_mp4),
         "size_bytes": output_mp4.stat().st_size,
         "perf": completed_evt.get("perf"),
-        "performance": {"renderer": {**timings, **_producer_performance(completed_evt.get("perf") or {})}},
+        "performance": {"renderer": {**timings, **prod_perf}},
+        "encoder_used": prod_perf.get("encoder_used"),
+        "encoder_mismatch": prod_perf.get("encoder_mismatch"),
+        "gpu_fallback_reason": prod_perf.get("gpu_fallback_reason"),
         "gpu": gpu,
     }
 

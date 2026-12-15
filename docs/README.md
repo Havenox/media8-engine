@@ -4,7 +4,7 @@
 | --- | --- |
 | [Arquitetura](architecture.md) | Perfis, resolução da receita, execução e armazenamento |
 | [API e MCP](api-and-mcp.md) | Catálogo REST, autenticação e tools MCP |
-| [Planos](plans/README.md) | Evolução técnica da engine, Planos 004, 007 e 008 |
+| [Planos](plans/README.md) | Evolução técnica da engine (Planos 004 a 023, incluindo serialização `render_hf` e blindagem NVENC) |
 | [Implantações](implementations/README.md) | Estudos de caso 007, 009, 010 e 013 e comutação do Plano 008 |
 | [Benchmarks do Plano 008](benchmarks/plano-008/README.md) | Validação Blue/Green, RustFS, WebGL e NVENC |
 | [Regras de desenvolvimento e deploy](../AGENTS.md) | Fluxo de contribuição e contratos operacionais |
@@ -20,3 +20,4 @@
 | [Plano 018](implementations/plano-018-remocao-limites-midia-e-resolucao-downloader.md) | Seleção de resolução e ingestão limitada pelo espaço livre |
 | [Plano 019](implementations/plano-019-satelite-m8-voicebox.md) | Sétimo satélite `m8-voicebox` (:8795), 49 tools MCP, `Brand-Kit.voice` e reciclagem CUDA (Fase 4B) |
 | [Plano 020](implementations/plano-020-m8-voicebox-fila-integrada-e-blindagem-gpu.md) | Fila integrada `m8-voicebox` ↔ `media8-engine`, status `waiting_gpu`, heartbeat `90s`/`25s`, fix `IdleReaper` e blindagem contra leases fantasmas |
+| [Plano 021](implementations/plano-021-serializacao-render-hf-4-workers.md) | Serialização do `render_hf` (`SCHEDULER_MAX_RENDER_HF=1` + `PRODUCER_MAX_CONCURRENT_RENDERS=1`) com `4` GPU chunk-workers dedicados e `nvenc_fast=4` |

@@ -10,3 +10,6 @@
 - [Plano 016 — Ingestão nativa do Google Drive](016-ingestao-google-drive.md)
 - [Plano 019 — Satélite `m8-voicebox` (Estúdio de Voz Standalone + Integração Completa na `media8-engine`)](019-satelite-m8-voicebox.md)
 - [Plano 020 — Fila Integrada no `m8-voicebox`, Visibilidade de GPU na UI e Blindagem Contra Leases Fantasmas](020-m8-voicebox-fila-integrada-e-blindagem-gpu.md)
+- [Plano 021 — Serialização do `render_hf` (`1×4` GPU Workers Dedicados)](021-serializacao-render-hf-4-workers.md)
+- [Plano 023 — Diagnóstico Forense e Blindagem NVENC contra Fallback Silencioso para `libx264`](023-blindagem-nvenc-fallback-libx264.md)
+- [Plano 022 — Satélite `m8-stems` (Ponte para `G:\DEV\Media8\m8-stems` · Fases `022.A`–`022.D`)](022-satelite-m8-stems.md)

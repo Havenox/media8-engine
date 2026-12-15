@@ -1,0 +1,13 @@
+diff --git a/chunk-worker.mjs b/chunk-worker.mjs
+index 89b98fe..32142e7 100644
+--- a/chunk-worker.mjs
++++ b/chunk-worker.mjs
+@@ -2 +2 @@ import { readFileSync } from "node:fs";
+-import { createRenderJob, executeRenderJob } from "@hyperframes/producer";
++import { installNvencGuard } from "./nvenc-guard.mjs";
+@@ -10,0 +11,5 @@ const payload = JSON.parse(readFileSync(payloadPath, "utf8"));
++installNvencGuard({
++  verifiedGpuEncoder: payload.verifiedGpuEncoder,
++  verifiedNvencPresets: payload.verifiedNvencPresets,
++});
++const { createRenderJob, executeRenderJob } = await import("@hyperframes/producer");

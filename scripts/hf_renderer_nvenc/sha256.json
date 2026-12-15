@@ -1,0 +1,16 @@
+{
+  "gpuEncoder.js": {
+    "expected": "f800fa1009e81a90934f53211b65685f5dfb3a3cba6b2aaeeb2ac452176b7708"
+  },
+  "entrypoint.mjs": {
+    "before": "022ab8e584109d91a08e96c5f80f5fedd6e9475e5e172d6c0bd9028a9bcc0ed4",
+    "after": "e0432966a18c8ce22fa169b4dd364bbb875fbf553964218605bff9814de0afeb"
+  },
+  "chunk-worker.mjs": {
+    "before": "5b77ad293bc2b633986075acf61b10220690652859b418f781c8756e1316652b",
+    "after": "d9d158ca96daf7649f77a9268012a243f1b6ace54ec104b9773c3347437b0585"
+  },
+  "nvenc-guard.mjs": {
+    "after": "1fde073a376a6aca81563c1a0dd138c8f0b0c05a127cdbf13b222c4e121497a0"
+  }
+}

@@ -21,3 +21,4 @@
 - [Plano 018 · Limites de mídia e seleção de resolução](plano-018-remocao-limites-midia-e-resolucao-downloader.md)
 - [Plano 019 · Satélite `m8-voicebox` (:8795), paridade total, `Brand-Kit.voice` e reciclagem CUDA (Fase 4B)](plano-019-satelite-m8-voicebox.md)
 - [Plano 020 · Fila integrada `m8-voicebox` ↔ `media8-engine`, UI `waiting_gpu` e blindagem contra leases fantasmas](plano-020-m8-voicebox-fila-integrada-e-blindagem-gpu.md)
+- [Plano 021 · Serialização do `render_hf` (`1×4` GPU workers dedicados)](plano-021-serializacao-render-hf-4-workers.md)

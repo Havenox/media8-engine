@@ -1,0 +1,83 @@
+diff --git a/entrypoint.mjs b/entrypoint.mjs
+index 554a1be..67acb3b 100644
+--- a/entrypoint.mjs
++++ b/entrypoint.mjs
+@@ -20,0 +21 @@ import { installCheckpointRoutes } from "./checkpoint-routes.mjs";
++import { parseNvencPresetNamesFromHelp, summarizeChunkEncoders } from "./nvenc-guard.mjs";
+@@ -127,0 +129 @@ const ffmpegBin = process.env.HYPERFRAMES_FFMPEG_PATH || "ffmpeg";
++const requireNvenc = !["0", "false", "no"].includes(String(process.env.HF_REQUIRE_NVENC ?? "true").trim().toLowerCase());
+@@ -128,0 +131,2 @@ let hasNvenc = false;
++let nvencVerified = false;
++let verifiedNvencPresets = [];
+@@ -135,0 +140,27 @@ try {
++if (hasNvenc) {
++  for (let attempt = 1; attempt <= 2 && !nvencVerified; attempt++) {
++    const probe = spawnSync(
++      ffmpegBin,
++      ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=size=320x240:rate=1:duration=1", "-frames:v", "1", "-an", "-c:v", "h264_nvenc", "-f", "null", "-"],
++      { encoding: "utf8", timeout: 15000, windowsHide: true },
++    );
++    if (probe.status === 0) {
++      nvencVerified = true;
++    } else {
++      console.warn(`[hf-renderer] NVENC boot probe attempt ${attempt} failed (status=${probe.status}): ${(probe.stderr || "").trim()}`);
++    }
++  }
++  if (nvencVerified) {
++    try {
++      const helpOut = execFileSync(ffmpegBin, ["-hide_banner", "-h", "encoder=h264_nvenc"], {
++        encoding: "utf8",
++        timeout: 15000,
++        windowsHide: true,
++      });
++      verifiedNvencPresets = parseNvencPresetNamesFromHelp(helpOut);
++    } catch (err) {
++      console.warn("[hf-renderer] Could not read h264_nvenc presets at boot:", err?.message ?? String(err));
++    }
++  }
++}
++console.log(`[hf-renderer] NVENC boot verify: verified=${nvencVerified}, presets=${verifiedNvencPresets.length}, requireNvenc=${requireNvenc}`);
+@@ -328 +359 @@ function runChunkSubprocess(payloadObj, tempJsonPath, abortSignal, onLine) {
+-function aggregateChunkPerf(doneEvts, wallMs, chunkCount) {
++function aggregateChunkPerf(doneEvts, wallMs, chunkCount, requestedGpu = true) {
+@@ -344,0 +376 @@ function aggregateChunkPerf(doneEvts, wallMs, chunkCount) {
++  const encoderSummary = summarizeChunkEncoders(doneEvts, requestedGpu);
+@@ -349,0 +382 @@ function aggregateChunkPerf(doneEvts, wallMs, chunkCount) {
++    ...encoderSummary,
+@@ -373,0 +407 @@ function aggregateChunkPerf(doneEvts, wallMs, chunkCount) {
++      encoder: d.perf?.encoder ?? null,
+@@ -431,0 +466,2 @@ async function executeIsolatedOrChunkedRender(body, requestId, abortSignal, onPr
++    verifiedGpuEncoder: body.gpu !== false && nvencVerified ? "nvenc" : undefined,
++    verifiedNvencPresets: body.gpu !== false && nvencVerified && verifiedNvencPresets.length > 0 ? verifiedNvencPresets : undefined,
+@@ -472,0 +509,6 @@ async function executeIsolatedOrChunkedRender(body, requestId, abortSignal, onPr
++        const singleCodec = done.perf?.encoder?.codec ?? null;
++        if (format === "mp4" && basePayload.useGpu && nvencVerified && requireNvenc && singleCodec && !singleCodec.includes("nvenc")) {
++          throw new Error(`NVENC required (HF_REQUIRE_NVENC=true) but single render encoded with ${singleCodec}`);
++        }
++        const singleSummary = summarizeChunkEncoders([done], basePayload.useGpu);
++        const enrichedPerf = done.perf ? { ...done.perf, ...singleSummary } : singleSummary;
+@@ -486 +528 @@ async function executeIsolatedOrChunkedRender(body, requestId, abortSignal, onPr
+-          perf: done.perf,
++          perf: enrichedPerf,
+@@ -542 +584 @@ async function executeIsolatedOrChunkedRender(body, requestId, abortSignal, onPr
+-        return await runChunkSubprocess(
++        const done = await runChunkSubprocess(
+@@ -556,0 +599,5 @@ async function executeIsolatedOrChunkedRender(body, requestId, abortSignal, onPr
++        const chunkCodec = done.perf?.encoder?.codec ?? null;
++        if (format === "mp4" && basePayload.useGpu && nvencVerified && requireNvenc && chunkCodec && !chunkCodec.includes("nvenc")) {
++          throw new Error(`NVENC required (HF_REQUIRE_NVENC=true) but chunk ${def.idx} encoded with ${chunkCodec}`);
++        }
++        return done;
+@@ -579,0 +627,4 @@ async function executeIsolatedOrChunkedRender(body, requestId, abortSignal, onPr
++    const preConcatSummary = summarizeChunkEncoders(doneEvts, basePayload.useGpu);
++    if (format === "mp4" && basePayload.useGpu && nvencVerified && requireNvenc && preConcatSummary.encoder_mismatch) {
++      throw new Error(`NVENC encoder mismatch across chunks: ${preConcatSummary.encoder_used}`);
++    }
+@@ -613 +664 @@ async function executeIsolatedOrChunkedRender(body, requestId, abortSignal, onPr
+-      perf: aggregateChunkPerf(doneEvts, totalDurationMs, chunkCount),
++      perf: aggregateChunkPerf(doneEvts, totalDurationMs, chunkCount, basePayload.useGpu),
+@@ -641,0 +693,4 @@ app.get("/health", (c) =>
++    nvencGuardProtocol: 1,
++    nvencVerified,
++    nvencPresetsCount: verifiedNvencPresets.length,
++    requireNvenc,
