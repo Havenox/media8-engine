@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "id": "character-presenter-25d",
+  "version": "1.0.0",
+  "summary": "Motor determinístico offline para apresentadores vetoriais 2.5D articulados com lip-sync e varinha curta fixa.",
+  "tags": ["character", "2.5d", "presenter", "lip-sync", "svg"],
+  "origin": {
+    "author": "Media8 Engineering",
+    "license": "Proprietary"
+  },
+  "render_profile": "dom-2d",
+  "host_scripts_policy": "disabled",
+  "instructions": "SKILL.md",
+  "bridge": "m8-bridge.md",
+  "runtime_files": [
+    {
+      "path": "runtime/presenter-25d.js",
+      "sha256": "002e6f20ed23aa7ddcdd02b08ccc8d0d7c78fe90142ae74039fbff44d7f5c0ea"
+    }
+  ],
+  "references": [
+    "references/rig-contract.md"
+  ],
+  "examples": [
+    "examples/demo/index.html"
+  ],
+  "inputs_schema": {
+    "type": "object",
+    "additionalProperties": false
+  }
+}

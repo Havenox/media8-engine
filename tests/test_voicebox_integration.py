@@ -396,7 +396,7 @@ def test_voice_async_idempotency_and_core_mcp_tools(tmp_path: Path, monkeypatch:
             for t in client.post("/mcp/", headers=hdr, json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}).json()["result"]["tools"]
         }
         assert {"m8_voice_models", "m8_voice_profiles", "m8_voice_generate", "m8_voice_effects", "m8_voice_stories", "m8_voice_dub", "m8_voice_captures"} <= tools
-        assert len(tools) == 49
+        assert len(tools) == 55
 
 
 def test_voice_brand_kit_phonetic_glossary_stories_dubbing_and_captures(

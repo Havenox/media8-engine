@@ -36,6 +36,7 @@ CURATED = {
     "animated-infographic",
     "apple-liquid-glass",
     "threejs-scene-motion",
+    "character-presenter-25d",
 }
 EXCLUDED = {
     "object-separation",

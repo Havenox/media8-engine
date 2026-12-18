@@ -76,6 +76,12 @@ class Settings(BaseSettings):
     scheduler_voicebox_vram_mb: int = Field(default=5500, gt=0)
     scheduler_voicebox_ram_mb: int = Field(default=6000, gt=0)
 
+    # Biblioteca Central, Overlay Profiles & Voice Envelope (Plano 025)
+    library_assets_enabled: bool = True
+    library_asset_max_upload_mb: int = Field(default=128, ge=1, le=512)
+    overlay_profiles_enabled: bool = True
+    voice_envelope_enabled: bool = True
+
     # Diretórios internos
     m8_studio_data: Path = Path("/data/m8studio")
     jobs_dir: Path = Path("/data/jobs")

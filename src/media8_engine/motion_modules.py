@@ -1,6 +1,7 @@
 """Primitivas de composição com IDs, assets e seletores isolados por instância."""
 
 import json
+import re
 import subprocess
 from html import escape
 from typing import Annotated, Literal
@@ -53,6 +54,27 @@ class Glass(Closed):
     luminance: Ratio = 0.5
 
 
+class PresenterEvent(Closed):
+    start: Secs
+    end: Secs
+    action: Literal["point", "idle", "emphasize"] = "point"
+    target_xy: Annotated[list[Ratio], Field(min_length=2, max_length=2)] | None = None
+
+
+class CharacterPresenter25D(Closed):
+    character_asset: str
+    rig_asset: str | None = None
+    envelope_asset: str = "assets/gerado/voice-envelope.json"
+    narration_source: str | None = None
+    position: Literal["bottom-left", "bottom-right", "custom"] = "bottom-left"
+    scale: Scale = 1.0
+    wand_length_px: Annotated[int, Field(ge=40, le=600)] = 240
+    wand_fixed_length: bool = True
+    wand_direction_only: bool = True
+    hide_on_final_card: bool = True
+    events: list[PresenterEvent] = Field(default_factory=list)
+
+
 class Instance(Closed):
     id: ID
     module: str
@@ -72,7 +94,11 @@ MODULES = {
     "beat-zoom-pulse": ("1.0.0", Pulse),
     "kinetic-headline": ("1.0.0", Headline),
     "liquid-glass-card": ("1.0.0", Glass),
+    "character-presenter-25d": ("1.0.0", CharacterPresenter25D),
 }
+
+_SVG_UNSAFE_RE = re.compile(r"<\s*script\b|javascript\s*:|\bon[a-z]+\s*=", re.IGNORECASE)
+_XML_DECL_RE = re.compile(r"^\s*<\?xml[^>]*\?>\s*", re.IGNORECASE)
 
 
 def has_alpha(path):
@@ -128,6 +154,13 @@ def media(hf, assets, key, *, alpha=False, css=""):
     if path.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}:
         return f'<img {style} src="{src}" alt="">'
     return f'<video {style} src="{src}" muted playsinline></video>'
+
+
+def _resolve_hf_rel(hf, assets, key_or_rel):
+    rel = assets.get(key_or_rel, key_or_rel)
+    if not isinstance(rel, str) or not rel.startswith("assets/"):
+        raise ValueError("Asset deve apontar para hf/assets: " + str(key_or_rel))
+    return asset(hf, rel)
 
 
 def font(tokens, key):
@@ -223,6 +256,57 @@ def compose(spec, resolved, hf, events, duration, prior=None):
                 for word in props.tokens
             )
             style += f";font-family:{font(tokens, props.font_token)};color:{tokens['caption']};display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:{props.max_lines}"
+        elif name == "character-presenter-25d":
+            if not any(
+                skill["ref"] == "character-presenter-25d@1.0.0"
+                for skill in resolved["skills_used"]
+            ):
+                raise ValueError("character-presenter-25d requer skill character-presenter-25d@1.0.0")
+            if props.character_asset not in assets and not str(props.character_asset).startswith("assets/"):
+                raise ValueError("ID de asset inexistente: " + str(props.character_asset))
+            char_path = _resolve_hf_rel(hf, assets, props.character_asset)
+            if not char_path.is_file() or char_path.suffix.lower() != ".svg":
+                raise ValueError("character_asset deve apontar para um SVG existente em hf/assets")
+            svg_body = _XML_DECL_RE.sub("", char_path.read_text(encoding="utf-8"))
+            if _SVG_UNSAFE_RE.search(svg_body):
+                raise ValueError("character_asset SVG contém script ou handler inline não permitido")
+            rig_data = {}
+            if props.rig_asset:
+                rig_path = _resolve_hf_rel(hf, assets, props.rig_asset)
+                if not rig_path.is_file():
+                    raise ValueError("rig_asset ausente: " + str(props.rig_asset))
+                rig_data = json.loads(rig_path.read_text(encoding="utf-8"))
+            elif char_path.with_name("rig.json").is_file():
+                rig_data = json.loads(char_path.with_name("rig.json").read_text(encoding="utf-8"))
+            env_data = {"rms": []}
+            if props.envelope_asset:
+                env_path = _resolve_hf_rel(hf, assets, props.envelope_asset)
+                if env_path.is_file():
+                    env_data = json.loads(env_path.read_text(encoding="utf-8"))
+            align_css = "flex-end" if props.position != "bottom-right" else "flex-end"
+            just_css = "flex-end" if props.position == "bottom-right" else "flex-start"
+            origin_css = "bottom right" if props.position == "bottom-right" else "bottom left"
+            origin_norm = [x + w / 2, y + h * 0.65]
+            payload_json = json.dumps(
+                {
+                    "fps": fps,
+                    "rig": rig_data,
+                    "envelope": env_data,
+                    "events": [ev.model_dump() for ev in props.events],
+                    "wandLengthPx": props.wand_length_px,
+                    "wandFixedLength": props.wand_fixed_length,
+                    "wandDirectionOnly": props.wand_direction_only,
+                    "hideOnFinalCard": props.hide_on_final_card,
+                    "originNorm": origin_norm,
+                },
+                ensure_ascii=True,
+                separators=(",", ":"),
+            ).replace("<", "\\u003c")
+            body = (
+                f'<div class="m8-presenter-stage" style="position:relative;width:100%;height:100%;display:flex;align-items:{align_css};justify-content:{just_css};transform:scale({props.scale:g});transform-origin:{origin_css};">'
+                f"{svg_body}</div>"
+                f'<script type="application/json" id="m8p-{inst.id}">{payload_json}</script>'
+            )
         else:
             if (
                 props.tint_token not in {"accent", "paper", "ink", "caption"}
@@ -245,21 +329,31 @@ def compose(spec, resolved, hf, events, duration, prior=None):
     return instances, "".join(elements)
 
 
-def runtime(instances, fps):
+def runtime(instances, fps, *, end_card_start_frame=None):
     if not instances:
         return ""
     items = json.dumps(instances, ensure_ascii=True, separators=(",", ":")).replace(
         "<", "\\u003c"
     )
+    end_card_lit = "null" if end_card_start_frame is None else str(int(end_card_start_frame))
     return """<script type="module">
 const items=ITEMS;
 const glass=new Map();
+const presenters=new Map();
 for(const i of items.filter(v=>v.module.startsWith('liquid-glass-card@'))){
  const {liquidGlass}=await import('./assets/skills/apple-liquid-glass/1.0.0/liquid-glass.js');
  const element=document.getElementById('m8m-'+i.id);
  glass.set(i.id,liquidGlass(element,{refract:i.props.refraction_strength>0,luminance:i.props.luminance}));
  document.querySelector('#lg-refract-'+element.id+' feDisplacementMap').setAttribute('scale',i.props.refraction_strength);
  element.style.borderRadius=i.props.radius_px+'px';
+}
+for(const i of items.filter(v=>v.module.startsWith('character-presenter-25d@'))){
+ const {createCharacterPresenter25D}=await import('./assets/skills/character-presenter-25d/1.0.0/presenter-25d.js');
+ const element=document.getElementById('m8m-'+i.id);
+ const stage=element?element.querySelector('.m8-presenter-stage'):null;
+ const cfgNode=document.getElementById('m8p-'+i.id);
+ const cfg=cfgNode?JSON.parse(cfgNode.textContent||'{}'):{};
+ if(stage){presenters.set(i.id,createCharacterPresenter25D(stage,cfg));}
 }
 function ease(x,type){if(type==='power2.out')return 1-(1-x)**3;if(type==='power2.inOut')return x<.5?4*x**3:1-(-2*x+2)**3/2;if(type==='sine.inOut')return (1-Math.cos(Math.PI*x))/2;return x;}
 function seek(t){const f=Math.floor(t*FPS+0.5);
@@ -270,7 +364,8 @@ function seek(t){const f=Math.floor(t*FPS+0.5);
  const v=e.firstElementChild;v.style.transformOrigin=p.origin.map(k=>(k*100)+'%').join(' ');v.style.transform='scale('+z+')';}
  if(i.module.startsWith('kinetic-headline')){[...e.children].forEach((s,n)=>s.style.opacity=x*i.props.tokens.length>=n?'1':'0');}
  if(glass.has(i.id))glass.get(i.id).seek(t,p.luminance);
+ if(presenters.has(i.id))presenters.get(i.id).seek((f-i.start_frame)/FPS,f,END_CARD_START_FRAME);
  for(const v of e.querySelectorAll('video')){if(v.readyState>0)v.currentTime=i.module.startsWith("beat-zoom-pulse")?f/FPS:(f-i.start_frame)/FPS;}
  }}
 window.m8SeekModules=seek;const timeline=window.__timelines.main;timeline.eventCallback('onUpdate',()=>seek(timeline.time()));seek(timeline.time());
-</script>""".replace("FPS", str(fps)).replace("ITEMS", items)
+</script>""".replace("FPS", str(fps)).replace("ITEMS", items).replace("END_CARD_START_FRAME", end_card_lit)

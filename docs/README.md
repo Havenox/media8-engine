@@ -4,7 +4,8 @@
 | --- | --- |
 | [Arquitetura](architecture.md) | Perfis, resolução da receita, execução e armazenamento |
 | [API e MCP](api-and-mcp.md) | Catálogo REST, autenticação e tools MCP |
-| [Planos](plans/README.md) | Evolução técnica da engine (Planos 004 a 023, incluindo serialização `render_hf` e blindagem NVENC) |
+| [Backlog](backlog.md) | Iniciativas planejadas (Onda 1 `Plano 025` Asset Library/Overlay Profiles, Onda 2 `Plano 024` 3D, `m8-stems` e pendências) |
+| [Planos](plans/README.md) | Evolução técnica da engine (Planos 004 a 025, incluindo `render_hf`, NVENC, Asset Library/Overlays e pipeline 3D em backlog) |
 | [Implantações](implementations/README.md) | Estudos de caso 007, 009, 010 e 013 e comutação do Plano 008 |
 | [Benchmarks do Plano 008](benchmarks/plano-008/README.md) | Validação Blue/Green, RustFS, WebGL e NVENC |
 | [Regras de desenvolvimento e deploy](../AGENTS.md) | Fluxo de contribuição e contratos operacionais |

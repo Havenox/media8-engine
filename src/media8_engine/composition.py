@@ -5,8 +5,9 @@ import json
 from pathlib import Path
 
 _ACTIVE_RECIPE = {
-    "project.spec.json", "spec.json", "resolved-config.json", "cut_timeline.json",
-    "palavras_onda.json", "events.json", "inputs-manifest.json", "motion-instances.json",
+    "project.spec.json", "spec.json", "resolved-config.json", "library-lock.json",
+    "cut_timeline.json", "palavras_onda.json", "events.json", "inputs-manifest.json",
+    "motion-instances.json",
 }
 _IGNORED_DIRS = {
     "node_modules", "renders", "render", "tmp", "temp", "__pycache__", ".cache",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import secrets
 import tempfile
@@ -22,8 +23,11 @@ from media8_engine import (
     ENGINE_VERSION,
     MIN_CLIENT_VERSION,
     asset_curator,
+    asset_library,
     brand_kits,
+    edit_events,
     edit_presets,
+    overlay_profiles,
     skill_registry,
     ref_profiles,
     camera_captions,
@@ -1077,6 +1081,204 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/v1/library/sfx", dependencies=[Depends(require_api_key)])
     def list_sfx():
         return camera_captions.list_sfx_library(cfg)
+
+    # ---------------- Asset Library, Overlay Profiles & Voice Envelope (Plano 025) ----------------
+
+    def _require_library_assets() -> None:
+        if not cfg.library_assets_enabled:
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "library_assets_disabled", "message": "Asset Library desabilitada (LIBRARY_ASSETS_ENABLED=false)."},
+            )
+
+    def _require_overlay_profiles() -> None:
+        if not cfg.overlay_profiles_enabled:
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "overlay_profiles_disabled", "message": "Overlay Profiles desabilitado (OVERLAY_PROFILES_ENABLED=false)."},
+            )
+
+    def _require_voice_envelope() -> None:
+        if not cfg.voice_envelope_enabled:
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "voice_envelope_disabled", "message": "Voice Envelope desabilitado (VOICE_ENVELOPE_ENABLED=false)."},
+            )
+
+    @app.get("/v1/library/assets", dependencies=[Depends(require_api_key)])
+    def list_library_assets(
+        type: str | None = Query(default=None),
+        tag: str | None = Query(default=None),
+        q: str | None = Query(default=None),
+        latest_only: bool = Query(default=True),
+    ):
+        _require_library_assets()
+        try:
+            items = asset_library.list_assets(
+                cfg, asset_type=type, tag=tag, q=q, latest_only=latest_only
+            )
+            return {"assets": items, "count": len(items)}
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/v1/library/assets/publish", dependencies=[Depends(require_api_key)])
+    async def publish_library_asset(request: Request):
+        _require_library_assets()
+        ctype = (request.headers.get("content-type") or "").lower()
+        try:
+            if "multipart/form-data" in ctype:
+                form = await request.form()
+                raw_meta = form.get("manifest_json") or form.get("metadata")
+                if not raw_meta or not isinstance(raw_meta, str):
+                    raise ValueError("manifest_json obrigatório no upload multipart")
+                metadata = json.loads(raw_meta)
+                upload = form.get("archive")
+                if not isinstance(upload, StarletteUploadFile):
+                    raise ValueError("archive (.zip) obrigatório no upload multipart")
+                archive_bytes = await upload.read()
+                return asset_library.publish_from_archive(cfg, metadata, archive_bytes)
+
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError("Payload JSON inválido")
+            mode = body.get("mode") or ("promote" if body.get("from_project") or body.get("project_id") else "")
+            if mode != "promote":
+                raise ValueError("Envie multipart (manifest_json + archive) ou JSON com mode='promote'")
+            project_id = body.get("from_project") or body.get("project_id")
+            metadata = body.get("metadata") or {
+                k: body[k]
+                for k in ("id", "version", "type", "name", "description", "tags", "entrypoint", "preview", "capabilities", "defaults", "origin")
+                if k in body
+            }
+            files_map = body.get("files_map") or body.get("files") or []
+            return asset_library.promote_from_project(cfg, str(project_id or ""), metadata, files_map)
+        except FileExistsError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (ValueError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/v1/library/assets/{asset_id}/{version}/files/{rel_path:path}", dependencies=[Depends(require_api_key)])
+    def read_library_asset_file(asset_id: str, version: str, rel_path: str):
+        _require_library_assets()
+        try:
+            ver = None if version == "latest" else version
+            target = asset_library.resolve_asset_file(cfg, asset_id, ver, rel_path)
+            return FileResponse(target)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/v1/library/assets/{asset_id}/{version}", dependencies=[Depends(require_api_key)])
+    def get_library_asset_version(asset_id: str, version: str):
+        _require_library_assets()
+        try:
+            _, doc = asset_library.get_manifest(cfg, asset_id, version)
+            return {**doc, "ref": f"{doc['id']}@{doc['version']}"}
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/v1/library/assets/{asset_id}", dependencies=[Depends(require_api_key)])
+    def get_library_asset(asset_id: str):
+        _require_library_assets()
+        try:
+            _, doc = asset_library.get_manifest(cfg, asset_id, None)
+            return {**doc, "ref": f"{doc['id']}@{doc['version']}"}
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/v1/library/overlay-profiles", dependencies=[Depends(require_api_key)])
+    def list_library_overlay_profiles(
+        alias: str | None = Query(default=None),
+        tag: str | None = Query(default=None),
+        brand_kit: str | None = Query(default=None),
+        q: str | None = Query(default=None),
+        latest_only: bool = Query(default=True),
+    ):
+        _require_overlay_profiles()
+        items = overlay_profiles.list_overlay_profiles(
+            cfg, alias=alias, tag=tag, brand_kit=brand_kit, q=q, latest_only=latest_only
+        )
+        return {"overlay_profiles": items, "count": len(items)}
+
+    @app.post("/v1/library/overlay-profiles/resolve", dependencies=[Depends(require_api_key)])
+    def resolve_library_overlay_profiles(body: dict):
+        _require_overlay_profiles()
+        try:
+            refs = body.get("overlay_profiles") or body.get("refs") or []
+            if not isinstance(refs, list):
+                raise ValueError("overlay_profiles deve ser lista")
+            return overlay_profiles.resolve_overlay_profiles(
+                cfg,
+                [str(r) for r in refs],
+                explicit_brand_kit=body.get("brand_kit"),
+                explicit_voice=body.get("voice_profile"),
+            )
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/v1/library/overlay-profiles", dependencies=[Depends(require_api_key)])
+    def publish_library_overlay_profile(body: dict):
+        _require_overlay_profiles()
+        try:
+            return overlay_profiles.publish_overlay_profile(cfg, body)
+        except FileExistsError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/v1/library/overlay-profiles/{profile_id}/{version}", dependencies=[Depends(require_api_key)])
+    def get_library_overlay_profile_version(profile_id: str, version: str):
+        _require_overlay_profiles()
+        try:
+            doc, matched_alias = overlay_profiles.get_overlay_profile(cfg, f"{profile_id}@{version}")
+            return {**doc, "ref": f"{doc['id']}@{doc['version']}", "matched_alias": matched_alias}
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/v1/library/overlay-profiles/{profile_id}", dependencies=[Depends(require_api_key)])
+    def get_library_overlay_profile(profile_id: str):
+        _require_overlay_profiles()
+        try:
+            doc, matched_alias = overlay_profiles.get_overlay_profile(cfg, profile_id)
+            return {**doc, "ref": f"{doc['id']}@{doc['version']}", "matched_alias": matched_alias}
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/v1/projects/{project_id}/voice-envelope", dependencies=[Depends(require_api_key)])
+    def get_project_voice_envelope(
+        project_id: str,
+        fps: float = Query(default=30.0, gt=0, le=120),
+        narration_source: str | None = Query(default=None),
+        refresh: bool = Query(default=False),
+    ):
+        _require_voice_envelope()
+        _validate_id(project_id)
+        proj = cfg.projects_dir / project_id
+        if not proj.is_dir():
+            raise HTTPException(status_code=404, detail=f"Projeto não encontrado em HOT: {project_id}")
+        cache_path = proj / "recipe" / "voice-envelope.json"
+        if not refresh and narration_source is None and cache_path.is_file():
+            return edit_presets.read(cache_path)
+        try:
+            spec_env = {"narration_source": narration_source} if narration_source else {}
+            return edit_events.extract_voice_envelope(
+                proj, spec_env, 0.0, fps, enabled=cfg.voice_envelope_enabled, force_refresh=refresh
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     # ---------------- Scene Builder, Render & QA Gate ----------------
 

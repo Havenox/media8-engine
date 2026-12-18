@@ -12,7 +12,7 @@ from pathlib import Path
 from time import perf_counter
 from typing import Any
 
-from . import gsap_asset, media_portaria, recipe
+from . import asset_library, gsap_asset, media_portaria, overlay_profiles, recipe
 from media8_engine.brand_kits import (
     DEFAULTS_PADRAO_OURO_V2,
     deep_merge as _deep_merge,
@@ -212,8 +212,38 @@ def _compile(
     proj = settings.projects_dir / project_id
     hf_dir = proj / "hf"
     cenas_dir = hf_dir / "compositions" / "cenas"
+    recipe_dir = proj / "recipe"
+    existing_lock = asset_library.read_library_lock(recipe_dir)
 
-    resolved = recipe.resolve_project(settings, project_id, spec)
+    overlay_refs: list[str] | None = spec.get("overlay_profiles")
+    if overlay_refs is None and existing_lock and not spec.get("refresh_profiles"):
+        pinned_overlays = existing_lock.get("overlay_profiles") or []
+        if pinned_overlays:
+            overlay_refs = list(pinned_overlays)
+
+    overlay_res: dict[str, Any] = {
+        "resolved_refs": [],
+        "matched_aliases": {},
+        "effective_defaults": {"brand_kit": None, "voice_profile": None},
+        "assets": {},
+        "skills": [],
+        "motion_defaults": [],
+    }
+    if overlay_refs:
+        if not settings.overlay_profiles_enabled:
+            raise ValueError("Overlay Profiles desabilitado (OVERLAY_PROFILES_ENABLED=false)")
+        overlay_res = overlay_profiles.resolve_overlay_profiles(
+            settings,
+            list(overlay_refs),
+            explicit_brand_kit=spec.get("brand_kit"),
+            explicit_voice=spec.get("voice_profile"),
+        )
+
+    resolve_spec = spec
+    if not spec.get("brand_kit") and overlay_res["effective_defaults"].get("brand_kit"):
+        resolve_spec = {**spec, "brand_kit": overlay_res["effective_defaults"]["brand_kit"]}
+
+    resolved = recipe.resolve_project(settings, project_id, resolve_spec)
     from .skill_registry import mount
     from .editorial_schema import SkillRef, check
     requested = spec.get("skills")
@@ -221,9 +251,21 @@ def _compile(
         last_path = proj / "recipe" / "resolved-config.json"
         last = recipe.library.read(last_path) if last_path.is_file() else {}
         requested = last.get("skills_used", []) if last.get("edit_preset") == resolved["edit_preset"] else []
-    if any(i.get("module", "").startswith("liquid-glass-card@") for i in spec.get("motion_instances", [])):
+    else:
+        requested = list(requested)
+    for ov_skill in overlay_res["skills"]:
+        if not any(skill.get("ref") == ov_skill["ref"] for skill in requested):
+            requested = [*requested, ov_skill]
+    planned_modules = [
+        *(spec.get("motion_instances") or []),
+        *overlay_res["motion_defaults"],
+    ]
+    if any(i.get("module", "").startswith("liquid-glass-card@") for i in planned_modules):
         if not any(skill.get("ref") == "apple-liquid-glass@1.0.0" for skill in requested):
-            requested = [*requested, {"ref":"apple-liquid-glass@1.0.0","inputs":{}}]
+            requested = [*requested, {"ref": "apple-liquid-glass@1.0.0", "inputs": {}}]
+    if any(i.get("module", "").startswith("character-presenter-25d@") for i in planned_modules):
+        if not any(skill.get("ref") == "character-presenter-25d@1.0.0" for skill in requested):
+            requested = [*requested, {"ref": "character-presenter-25d@1.0.0", "inputs": {}}]
     check(list[SkillRef], requested, "/skills")
     refs = {entry["ref"]:entry for entry in resolved["skills_used"]}
     refs.update({entry["ref"]:entry for entry in requested})
@@ -259,13 +301,92 @@ def _compile(
 
     words, timing_source = load_project_words(proj, spec)
     from . import edit_events, motion_modules
-    events = edit_events.build(proj,spec,words,timing_source,voice_dur,kit["fps"],resolved["revision"])
+
+    # Resolução de assets da Asset Library (025.A), motion_defaults (025.B) e voice-envelope (025.C)
+    merged_assets = {**overlay_res["assets"], **(spec.get("assets") or {})}
+    pinned_assets = (existing_lock or {}).get("library_assets", {}) if not spec.get("refresh_profiles") else {}
+    library_assets_lock: dict[str, Any] = {}
+    resolved_assets: dict[str, str] = {}
+    for asset_key, raw_val in merged_assets.items():
+        if isinstance(raw_val, str) and raw_val.startswith("library:"):
+            if not settings.library_assets_enabled:
+                raise ValueError("Asset Library desabilitada (LIBRARY_ASSETS_ENABLED=false)")
+            aid, rver, sub = asset_library.parse_library_ref(raw_val)
+            effective_ref = raw_val
+            if rver is None:
+                for pinned_ref in pinned_assets:
+                    if pinned_ref.startswith(f"{aid}@"):
+                        effective_ref = f"library:{pinned_ref}" + (f"/{sub}" if sub else "")
+                        break
+            mat = asset_library.materialize_asset(settings, hf_dir, effective_ref)
+            resolved_assets[asset_key] = mat["selected_rel"]
+            library_assets_lock[mat["ref"]] = {
+                "snapshot_sha256": mat["snapshot_sha256"],
+                "type": mat["type"],
+                "entrypoint": mat["entrypoint_rel"],
+            }
+        else:
+            resolved_assets[asset_key] = raw_val
+
+    effective_spec = dict(spec)
+    if resolved_assets or "assets" in spec:
+        effective_spec["assets"] = resolved_assets
+
+    spec_instances = list(spec.get("motion_instances") or [])
+    existing_ids = {item.get("id") for item in spec_instances if item.get("id")}
+    for idx_ov, default_inst in enumerate(overlay_res["motion_defaults"]):
+        inst_id = default_inst.get("id") or f"overlay-{idx_ov + 1}"
+        if inst_id in existing_ids:
+            continue
+        item = dict(default_inst)
+        item["id"] = inst_id
+        item.setdefault("scene", "main")
+        item.setdefault("track", 25 + idx_ov)
+        item.setdefault("layer", 55 + idx_ov)
+        item.setdefault("at", 0.0)
+        if item.get("duration") in (None, "full"):
+            item["duration"] = total_dur
+        item.setdefault("area", [0.0, 0.0, 1.0, 1.0])
+        spec_instances.append(item)
+        existing_ids.add(inst_id)
+    if spec_instances or "motion_instances" in spec:
+        effective_spec["motion_instances"] = spec_instances
+
+    needs_envelope = bool(spec.get("voice_envelope")) or any(
+        str(i.get("module", "")).startswith("character-presenter-25d@")
+        for i in spec_instances
+    )
+    if needs_envelope:
+        env_spec = dict(spec)
+        for inst in spec_instances:
+            if str(inst.get("module", "")).startswith("character-presenter-25d@"):
+                ns = (inst.get("props") or {}).get("narration_source")
+                if ns and not env_spec.get("narration_source"):
+                    env_spec["narration_source"] = ns
+                    break
+        envelope_payload = edit_events.extract_voice_envelope(
+            proj,
+            env_spec,
+            total_dur,
+            kit["fps"],
+            enabled=settings.voice_envelope_enabled,
+        )
+        env_target = hf_dir / "assets" / "gerado" / "voice-envelope.json"
+        recipe.library.write(env_target, envelope_payload)
+
+    end_card_start_frame = (
+        edit_events.frame(round(voice_dur + hold_end_s, 3), kit["fps"])
+        if (end_card.get("enabled") and end_card_s > 0.05)
+        else None
+    )
+
+    events = edit_events.build(proj,effective_spec,words,timing_source,voice_dur,kit["fps"],resolved["revision"])
     previous_modules = proj/"recipe"/"motion-instances.json"
     old = recipe.library.read(previous_modules) if previous_modules.is_file() else []
-    instances,module_html = motion_modules.compose(spec,resolved,hf_dir,events,total_dur,old)
+    instances,module_html = motion_modules.compose(effective_spec,resolved,hf_dir,events,total_dur,old)
     resolved["render_profile"] = mount(settings,hf_dir,resolved["skills_used"])
     resolved["motion_modules"] = list(dict.fromkeys([*resolved["motion_modules"], *(i["module"] for i in instances)]))
-    module_script = motion_modules.runtime(instances,kit["fps"])
+    module_script = motion_modules.runtime(instances,kit["fps"],end_card_start_frame=end_card_start_frame)
     face_segments, _fw, _fh = load_face_segments(proj)
     cut_points = load_cut_points(proj)
 
@@ -559,6 +680,16 @@ window.__timelines["main"] = tl;
     ):
         recipe.library.write(recipe_dir/name,data)
     recipe.save(recipe_dir, resolved)
+    if library_assets_lock or overlay_res["resolved_refs"]:
+        asset_library.write_library_lock(
+            recipe_dir,
+            resolved["revision"],
+            {
+                "library_assets": library_assets_lock,
+                "overlay_profiles": overlay_res["resolved_refs"],
+                "overlay_defaults": overlay_res["effective_defaults"],
+            },
+        )
     from .checkpoint_plan import compile_metadata
     from .visual_qa import checkpoints
     markers = checkpoints(spec, events, total_dur, cues[0]["de"] if cues else None)
@@ -584,4 +715,6 @@ window.__timelines["main"] = tl;
         "gsap_local": True,
         "warnings": _collect_asset_warnings(hf_dir, spec, bool(face_segments)),
         "studio_url": f"{settings.hf_studio_url.rstrip('/')}/#project/{project_id}",
+        **({"library_assets": list(library_assets_lock)} if library_assets_lock else {}),
+        **({"overlay_profiles": overlay_res["resolved_refs"]} if overlay_res["resolved_refs"] else {}),
     }, checkpoint_plan

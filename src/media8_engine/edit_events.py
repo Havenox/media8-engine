@@ -11,6 +11,7 @@ from .editorial_schema import asset
 from .ref_profiles import sha
 
 EXTRACTOR = "m8-envelope-1"
+VOICE_ENVELOPE_EXTRACTOR = "m8-voice-envelope-1"
 MUSICAL = ("beat", "onset", "turn", "energy_peak")
 
 
@@ -22,7 +23,7 @@ def frame(seconds, fps):
     )
 
 
-def scan_audio(path):
+def _decode_pcm_mono_8k(path):
     import numpy as np
 
     cmd = [
@@ -47,7 +48,13 @@ def scan_audio(path):
             "Falha ao decodificar a faixa alvo: "
             + result.stderr.decode(errors="replace")[-240:]
         )
-    samples = np.frombuffer(result.stdout, dtype="<i2").astype(float) / 32768
+    return np.frombuffer(result.stdout, dtype="<i2").astype(float) / 32768
+
+
+def scan_audio(path):
+    import numpy as np
+
+    samples = _decode_pcm_mono_8k(path)
     step = 80
     windows = len(samples) // step
     groups = samples[: windows * step].reshape(-1, step)
@@ -253,3 +260,113 @@ def bind(instance, timeline, duration):
         }
     )
     return a, b
+
+
+def _compute_speech_spans(rms: list[float], fps: float, *, threshold: float = 0.08, merge_gap_s: float = 0.18) -> list[list[float]]:
+    raw: list[list[float]] = []
+    start_idx: int | None = None
+    for idx, val in enumerate(rms):
+        if val >= threshold and start_idx is None:
+            start_idx = idx
+        elif val < threshold and start_idx is not None:
+            raw.append([round(start_idx / fps, 3), round(idx / fps, 3)])
+            start_idx = None
+    if start_idx is not None:
+        raw.append([round(start_idx / fps, 3), round(len(rms) / fps, 3)])
+    merged: list[list[float]] = []
+    for span in raw:
+        if merged and span[0] - merged[-1][1] <= merge_gap_s:
+            merged[-1][1] = span[1]
+        else:
+            merged.append(span)
+    return merged
+
+
+def extract_voice_envelope(
+    project,
+    spec: dict,
+    duration: float,
+    fps: float,
+    *,
+    enabled: bool = True,
+    force_refresh: bool = False,
+):
+    """Extrai curva determinística de amplitude vocal por frame para lip-sync 2.5D e 3D."""
+    if not enabled:
+        raise ValueError("Extração de voice_envelope desabilitada (VOICE_ENVELOPE_ENABLED=false)")
+    import numpy as np
+    from .edit_presets import write
+
+    fps_val = float(fps)
+    if fps_val <= 0:
+        raise ValueError("fps inválido para voice_envelope")
+    explicit_src = spec.get("narration_source")
+    if explicit_src:
+        source_path = asset(project, explicit_src)
+        if not source_path.is_file():
+            raise ValueError("narration_source ausente: " + str(explicit_src))
+        source_rel = str(explicit_src)
+    else:
+        source_path = project / "hf/assets/cut.mp4"
+        source_rel = "hf/assets/cut.mp4" if source_path.is_file() else None
+
+    cache_path = project / "recipe/voice-envelope.json"
+    source_hash = sha(source_path) if source_path.is_file() else None
+    if (
+        not force_refresh
+        and source_hash is not None
+        and cache_path.is_file()
+    ):
+        try:
+            cached = json.loads(cache_path.read_text(encoding="utf-8"))
+        except Exception:
+            cached = {}
+        if (
+            cached.get("extractor") == VOICE_ENVELOPE_EXTRACTOR
+            and cached.get("source_sha256") == source_hash
+            and float(cached.get("fps") or 0) == fps_val
+            and cached.get("frame_count", 0) >= 1
+        ):
+            return cached
+
+    if source_path.is_file():
+        samples = _decode_pcm_mono_8k(source_path)
+        audio_dur = len(samples) / 8000.0
+        eff_dur = max(float(duration or 0.0), audio_dur)
+        total_frames = max(1, math.ceil(eff_dur * fps_val - 1e-7))
+        raw_rms: list[float] = []
+        for idx in range(total_frames):
+            i0 = int(math.floor(idx * 8000.0 / fps_val))
+            i1 = int(math.floor((idx + 1) * 8000.0 / fps_val))
+            if i0 >= len(samples):
+                raw_rms.append(0.0)
+                continue
+            chunk = samples[i0 : max(i0 + 1, i1)]
+            raw_rms.append(float(np.sqrt(np.mean(chunk**2))))
+        peak_raw = float(np.max(np.abs(samples))) if len(samples) else 0.0
+        peak_dbfs = round(20.0 * math.log10(max(peak_raw, 1e-6)), 2)
+        arr = np.array(raw_rms, dtype=float)
+        ref = max(1e-4, float(np.percentile(arr, 98)) if len(arr) else 1e-4)
+        rms = [round(min(1.0, max(0.0, float(v / ref))), 3) for v in arr]
+        provenance = VOICE_ENVELOPE_EXTRACTOR
+    else:
+        eff_dur = max(0.1, float(duration or 0.1))
+        total_frames = max(1, math.ceil(eff_dur * fps_val - 1e-7))
+        rms = [0.0] * total_frames
+        peak_dbfs = -120.0
+        provenance = "synthetic_silence"
+
+    payload = {
+        "schema_version": 1,
+        "extractor": provenance,
+        "fps": fps_val,
+        "duration_s": round(eff_dur, 3),
+        "frame_count": len(rms),
+        "source": source_rel,
+        "source_sha256": source_hash,
+        "peak_dbfs": peak_dbfs,
+        "speech_spans": _compute_speech_spans(rms, fps_val),
+        "rms": rms,
+    }
+    write(cache_path, payload)
+    return payload

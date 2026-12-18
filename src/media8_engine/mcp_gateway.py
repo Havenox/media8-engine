@@ -13,7 +13,7 @@ from typing import Literal
 from fastapi import HTTPException
 from mcp.server.mcpserver import MCPServer
 
-from media8_engine import asset_curator, brand_kits, camera_captions, clients, qa_gate, scene_builder, storage_manager, transfer, url_ingest, wave_cutter
+from media8_engine import asset_curator, asset_library, brand_kits, camera_captions, clients, overlay_profiles, qa_gate, scene_builder, storage_manager, transfer, url_ingest, wave_cutter
 from media8_engine.config import Settings
 from . import edit_presets, rea_series, render_approval
 from media8_engine.gpu_lock import GpuLockManager, inspect_gpu, inspect_runtime_caps
@@ -718,6 +718,77 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
         if job_queue is None:
             raise RuntimeError("Job queue indisponível")
         return json.dumps(job_queue.cancel_batch(batch_id), ensure_ascii=False)
+
+    @mcp.tool()
+    def m8_library_assets_list(
+        type: str | None = None,
+        tag: str | None = None,
+        q: str | None = None,
+        latest_only: bool = True,
+    ) -> str:
+        """Lista assets versionados publicados na Asset Library central (2.5D, 3D, fontes, logos)."""
+        if not settings.library_assets_enabled:
+            raise RuntimeError("Asset Library desabilitada (LIBRARY_ASSETS_ENABLED=false)")
+        items = asset_library.list_assets(
+            settings, asset_type=type, tag=tag, q=q, latest_only=latest_only
+        )
+        return json.dumps({"assets": items, "count": len(items)}, ensure_ascii=False, indent=2)
+
+    @mcp.tool()
+    def m8_library_asset_get(asset_id: str, version: str | None = None) -> str:
+        """Lê o manifesto, hashes, capabilities e caminho de preview de um asset da Asset Library."""
+        if not settings.library_assets_enabled:
+            raise RuntimeError("Asset Library desabilitada (LIBRARY_ASSETS_ENABLED=false)")
+        _, doc = asset_library.get_manifest(settings, asset_id, version)
+        return json.dumps({**doc, "ref": f"{doc['id']}@{doc['version']}"}, ensure_ascii=False, indent=2)
+
+    @mcp.tool()
+    def m8_library_asset_publish(
+        project_id: str,
+        metadata: dict[str, Any],
+        files_map: list[dict[str, str]],
+    ) -> str:
+        """Promove arquivos de um projeto HOT existente para a Asset Library central imutável (dados puros)."""
+        if not settings.library_assets_enabled:
+            raise RuntimeError("Asset Library desabilitada (LIBRARY_ASSETS_ENABLED=false)")
+        res = asset_library.promote_from_project(settings, project_id, metadata, files_map)
+        return json.dumps(res, ensure_ascii=False, indent=2)
+
+    @mcp.tool()
+    def m8_overlay_profiles_list(
+        alias: str | None = None,
+        tag: str | None = None,
+        brand_kit: str | None = None,
+        q: str | None = None,
+        latest_only: bool = True,
+    ) -> str:
+        """Lista perfis complementares (Overlay Profiles) combináveis e filtráveis por alias ou marca."""
+        if not settings.overlay_profiles_enabled:
+            raise RuntimeError("Overlay Profiles desabilitado (OVERLAY_PROFILES_ENABLED=false)")
+        items = overlay_profiles.list_overlay_profiles(
+            settings, alias=alias, tag=tag, brand_kit=brand_kit, q=q, latest_only=latest_only
+        )
+        return json.dumps({"overlay_profiles": items, "count": len(items)}, ensure_ascii=False, indent=2)
+
+    @mcp.tool()
+    def m8_overlay_profile_get(profile_or_alias: str) -> str:
+        """Consulta um Overlay Profile por ID, ID@versão ou apelido (ex.: popcine_ciclope)."""
+        if not settings.overlay_profiles_enabled:
+            raise RuntimeError("Overlay Profiles desabilitado (OVERLAY_PROFILES_ENABLED=false)")
+        doc, matched_alias = overlay_profiles.get_overlay_profile(settings, profile_or_alias)
+        return json.dumps(
+            {**doc, "ref": f"{doc['id']}@{doc['version']}", "matched_alias": matched_alias},
+            ensure_ascii=False,
+            indent=2,
+        )
+
+    @mcp.tool()
+    def m8_overlay_profile_publish(profile: dict[str, Any]) -> str:
+        """Publica um novo Overlay Profile imutável validando assets, skills e unicidade de aliases."""
+        if not settings.overlay_profiles_enabled:
+            raise RuntimeError("Overlay Profiles desabilitado (OVERLAY_PROFILES_ENABLED=false)")
+        res = overlay_profiles.publish_overlay_profile(settings, profile)
+        return json.dumps(res, ensure_ascii=False, indent=2)
 
     voicebox_mcp.register_core_voice_tools(
         mcp,

@@ -33,4 +33,4 @@ where = ["src"]
 version = {attr = "media8_engine.ENGINE_VERSION"}
 
 [tool.setuptools.package-data]
-media8_engine = ["seed/edit-presets/*/*.json", "seed/vendor/*"]
+media8_engine = ["seed/edit-presets/*/*.json", "seed/vendor/*", "seed/skills/*/*/*", "seed/skills/*/*/*/*"]

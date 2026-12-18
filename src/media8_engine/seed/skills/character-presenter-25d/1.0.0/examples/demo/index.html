@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="pt-BR">
+<head><meta charset="utf-8"><title>Character Presenter 2.5D Demo</title></head>
+<body style="margin:0;background:#141326;">
+<div id="main" data-composition-id="main" data-start="0" data-duration="1" data-width="320" data-height="180" data-fps="24" style="position:relative;width:320px;height:180px;">
+  <div id="presenter-wrap" style="position:absolute;left:8px;bottom:8px;width:120px;height:140px;">
+    <svg viewBox="0 0 240 280" width="120" height="140">
+      <g id="torso"><rect x="65" y="130" width="110" height="130" rx="28" fill="#526b47"/></g>
+      <g id="head">
+        <circle cx="120" cy="88" r="52" fill="#7da06b"/>
+        <circle cx="120" cy="76" r="18" fill="#fff"/>
+        <circle id="pupil" cx="120" cy="76" r="8" fill="#182218"/>
+        <rect id="eyelid-top" x="102" y="58" width="36" height="18" fill="#7da06b"/>
+        <ellipse id="mouth" cx="120" cy="112" rx="16" ry="6" fill="#2a1919"/>
+      </g>
+      <g id="arm">
+        <line x1="160" y1="180" x2="185" y2="165" stroke="#7da06b" stroke-width="14" stroke-linecap="round"/>
+        <line id="wand" x1="185" y1="165" x2="230" y2="145" stroke="#f5c451" stroke-width="5" stroke-linecap="round"/>
+      </g>
+    </svg>
+  </div>
+</div>
+<script type="module">
+import { createCharacterPresenter25D } from "./assets/skills/character-presenter-25d/1.0.0/presenter-25d.js";
+const presenter = createCharacterPresenter25D(document.querySelector("#presenter-wrap"), {
+  fps: 24,
+  wandLengthPx: 240,
+  wandFixedLength: true,
+  wandDirectionOnly: true,
+  envelope: { rms: [0.1, 0.7, 0.4, 0.9, 0.2] },
+  events: [{ start: 0.1, end: 0.9, action: "point", target_xy: [0.65, 0.4] }]
+});
+presenter.seek(0, 0, null);
+window.__timelines = {
+  main: {
+    duration: () => 1,
+    pause() { return this; },
+    seek(t) { presenter.seek(t, Math.round(t * 24), null); return this; },
+    time(t) { presenter.seek(t, Math.round(t * 24), null); return this; }
+  }
+};
+</script>
+</body>
+</html>

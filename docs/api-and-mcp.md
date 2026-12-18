@@ -77,6 +77,17 @@ Desde a `1.4.0`, as rotas de tier e os comandos atuais aceitam projetos S3 v1 e 
 | `GET` | `/v1/projects/{project_id}/feedback` | Lê o histórico de rodadas. | API |
 | `POST` | `/v1/projects/{project_id}/feedback` | Registra feedback e aplica a ação pedida. | API |
 | `GET` | `/v1/library/sfx` | Lista efeitos sonoros e trilhas suportados. | API |
+| `GET` | `/v1/library/assets` | Lista assets puros versionados na Asset Library (`type`, `tag`, `q`). | API |
+| `POST` | `/v1/library/assets/publish` | Publica asset via `.zip` ou promoção server-side (`from_project`). | API |
+| `GET` | `/v1/library/assets/{asset_id}` | Lê o manifesto da última versão publicada na Asset Library. | API |
+| `GET` | `/v1/library/assets/{asset_id}/{version}` | Lê o manifesto de uma versão imutável na Asset Library. | API |
+| `GET` | `/v1/library/assets/{asset_id}/{version}/files/{rel_path:path}` | Entrega um arquivo ou preview da Asset Library. | API |
+| `GET` | `/v1/library/overlay-profiles` | Lista perfis complementares (`alias`, `tag`, `brand_kit`, `q`). | API |
+| `POST` | `/v1/library/overlay-profiles` | Publica um Overlay Profile imutável validando dependências e aliases. | API |
+| `POST` | `/v1/library/overlay-profiles/resolve` | Resolve lista de overlays/aliases e retorna defaults consolidados. | API |
+| `GET` | `/v1/library/overlay-profiles/{profile_id}` | Consulta Overlay Profile por ID ou apelido. | API |
+| `GET` | `/v1/library/overlay-profiles/{profile_id}/{version}` | Consulta versão específica de Overlay Profile. | API |
+| `GET` | `/v1/projects/{project_id}/voice-envelope` | Lê ou extrai a curva RMS por frame (`voice-envelope.json`). | API |
 | `POST` | `/v1/projects/{project_id}/scene-compile` | Compila a receita em uma composição HyperFrames. | API |
 | `GET` | `/v1/projects/{project_id}/visual-qa/artifacts` | Lista artefatos de QA visual. | API |
 | `GET` | `/v1/projects/{project_id}/visual-qa/artifacts/{artifact_id}/{name}` | Entrega um artefato visual. | API |
@@ -143,7 +154,7 @@ Os jobs expõem `waiting_resource`, `cancelling`, `wait_duration_sec`, `run_dura
 
 Conflitos de entrega usam `409` com `code`, `studio_url`, `composition_hash`, `revision` e `qa_pending`. Os códigos são `approval_required`, `approval_stale`, `autopilot_authorization_required`, `visual_qa_required` e `visual_qa_blocked`. Jobs que ficaram obsoletos na fila devolvem `approval_stale` no resultado. Em MCP, conflitos imediatos vêm no resultado da ferramenta com `status_code: 409`. [Plano 011](implementations/plano-011-semver-autoupdate-e-trava-aprovacao.md)
 
-## MCP · 49 tools
+## MCP · 55 tools
 
 Transporte Streamable HTTP em `/mcp/`. Configure o Bearer da engine no cliente quando a chave estiver habilitada. Um `?` após o argumento indica valor opcional.
 
@@ -197,6 +208,12 @@ Transporte Streamable HTTP em `/mcp/`. Configure o Bearer da engine no cliente q
 | `m8_voice_stories` | `action?, story_id?, item_id?, project_id?, format?, chapters?, ...` | CRUD e edição de timelines multi-voz (*Stories*) com export WAV/MP3/M4B direto para projetos HOT via Portaria. |
 | `m8_voice_dub` | `action?, dub_project_id?, project_id?, relative_path?, language?, ...` | Pipeline completo de dublagem de vídeo/áudio zero-copy (análise, tradução, encurtamento, síntese, locutores e export na Portaria). |
 | `m8_voice_captures` | `action?, capture_id?, profile_id?, text?, ...` | Capturas gravadas na UI, refinamento, promoção para amostra de voz e `compose`/`rewrite` em personalidade LLM. |
+| `m8_library_assets_list` | `type?, tag?, q?, latest_only?` | Lista assets versionados publicados na Asset Library central (2.5D, 3D, fontes, logos). |
+| `m8_library_asset_get` | `asset_id, version?` | Lê o manifesto, hashes, capabilities e preview de um asset da Asset Library. |
+| `m8_library_asset_publish` | `project_id, metadata, files_map` | Promove arquivos de um projeto HOT existente para a Asset Library central imutável (dados puros). |
+| `m8_overlay_profiles_list` | `alias?, tag?, brand_kit?, q?, latest_only?` | Lista perfis complementares (Overlay Profiles) combináveis e filtráveis por alias ou marca. |
+| `m8_overlay_profile_get` | `profile_or_alias` | Consulta um Overlay Profile por ID, ID@versão ou apelido (ex.: `popcine_ciclope`). |
+| `m8_overlay_profile_publish` | `profile` | Publica um novo Overlay Profile imutável validando assets, skills e unicidade de aliases. |
 
 ### Voz, Dublagem e Stories (`/v1/voice/*`)
 
