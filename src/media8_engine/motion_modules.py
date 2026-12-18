@@ -367,5 +367,5 @@ function seek(t){const f=Math.floor(t*FPS+0.5);
  if(presenters.has(i.id))presenters.get(i.id).seek((f-i.start_frame)/FPS,f,END_CARD_START_FRAME);
  for(const v of e.querySelectorAll('video')){if(v.readyState>0)v.currentTime=i.module.startsWith("beat-zoom-pulse")?f/FPS:(f-i.start_frame)/FPS;}
  }}
-window.m8SeekModules=seek;const timeline=window.__timelines.main;timeline.eventCallback('onUpdate',()=>seek(timeline.time()));seek(timeline.time());
+window.m8SeekModules=seek;const timeline=window.__timelines.main;const maxEnd=Math.max(...items.map(v=>v.end_frame/FPS),0);if(timeline&&maxEnd>0){const clock={t:0};timeline.to(clock,{t:maxEnd,duration:maxEnd,ease:'none',onUpdate:()=>seek(clock.t)},0);}if(timeline){timeline.eventCallback('onUpdate',()=>seek(timeline.time()));seek(timeline.time());}
 </script>""".replace("FPS", str(fps)).replace("ITEMS", items).replace("END_CARD_START_FRAME", end_card_lit)

@@ -341,3 +341,4 @@ def test_svg_transform_rig_mode_compiles_with_short_fixed_wand(tmp_path: Path) -
     html = (proj / "hf" / "index.html").read_text(encoding="utf-8")
     assert '"mode":"svg_transform"' in html
     assert '"wandFixedLength":true' in html
+    assert "const clock={t:0};timeline.to(clock," in html
