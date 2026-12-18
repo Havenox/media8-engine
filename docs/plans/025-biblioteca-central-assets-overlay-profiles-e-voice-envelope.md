@@ -1,6 +1,6 @@
 # Plano 025 — Biblioteca Central de Assets, Overlay Profiles e Voice Envelope
 
-- **Status:** Backlog (`Planejado — Onda 1 / Fundação prioritária antes do Plano 024`)
+- **Status:** Concluído em produção (`media8-engine 1.12.0` — `2026-12-18`) · [Estudo de Caso](../implementations/plano-025-biblioteca-central-assets-overlay-profiles.md)
 - **Prioridade:** `P1`
 - **Data:** `2026-12-16`
 - **Base da engine:** `media8-engine 1.11.2` (`__init__.py`) · `D:\M8StudioData\library`

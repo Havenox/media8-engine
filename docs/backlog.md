@@ -2,8 +2,8 @@
 
 Registro oficial de iniciativas planejadas, evoluções arquiteturais e pendências técnicas da `media8-engine` que ainda não entraram em execução.
 
-- **Versão atual da engine em produção:** `1.11.2` ([`__init__.py`](../src/media8_engine/__init__.py))
-- **Última atualização:** `2026-12-17`
+- **Versão atual da engine em produção:** `1.12.0` ([`__init__.py`](../src/media8_engine/__init__.py))
+- **Última atualização:** `2026-12-18`
 
 ---
 
@@ -34,10 +34,10 @@ Registro oficial de iniciativas planejadas, evoluções arquiteturais e pendênc
 
 | ID | Prioridade | Status | SemVer | Iniciativa | Pré-requisitos | Plano Canônico |
 | :--- | :---: | :--- | :---: | :--- | :--- | :--- |
-| **025** | `P1` | Em validação (Dev 100% · Aguardando deploy) | `MINOR` | **Biblioteca Central de Assets, Overlay Profiles e Voice Envelope** *(Plano Mestre / ADRs)* | Nenhum | [Plano 025](plans/025-biblioteca-central-assets-overlay-profiles-e-voice-envelope.md) |
-| **025.A** | `P1` | Implementado em dev (Aguardando deploy) | `MINOR` | **Fase 1 — `Asset Library` Central:** dados puros versionados (`library/assets/`), promoção `from_project`, materialização SHA-256 e `library-lock.json` | Nenhum | [Plano 025.A](plans/025.A-asset-library-central-versionada-e-promocao.md) |
-| **025.B** | `P1` | Implementado em dev (Aguardando deploy) | `MINOR` | **Fase 2 — `Overlay Profiles` Combináveis:** camada aditiva `overlay_profiles: [0..N]`, precedência não-destrutiva e descoberta por `aliases` (`popcine_ciclope`) | `025.A` | [Plano 025.B](plans/025.B-overlay-profiles-combinaveis-e-aliases.md) |
-| **025.C** | `P1` | Implementado em dev (Aguardando deploy) | `MINOR` | **Fase 3 — `Voice Envelope` + `character-presenter-25d@1.0.0` + Piloto Real:** extração `voice-envelope.json`, runtime 2.5D offline e publicação `ciclope-professor@1.0.0` | `025.A` + `025.B` | [Plano 025.C](plans/025.C-voice-envelope-e-character-presenter-25d.md) |
+| **025** | `P1` | Concluído (`1.12.0`) | `MINOR` | **Biblioteca Central de Assets, Overlay Profiles e Voice Envelope** *(Plano Mestre / ADRs)* · [Estudo de Caso](implementations/plano-025-biblioteca-central-assets-overlay-profiles.md) | Nenhum | [Plano 025](plans/025-biblioteca-central-assets-overlay-profiles-e-voice-envelope.md) |
+| **025.A** | `P1` | Concluído (`1.12.0`) | `MINOR` | **Fase 1 — `Asset Library` Central:** dados puros versionados (`library/assets/`), promoção `from_project`, materialização SHA-256 e `library-lock.json` | Nenhum | [Plano 025.A](plans/025.A-asset-library-central-versionada-e-promocao.md) |
+| **025.B** | `P1` | Concluído (`1.12.0`) | `MINOR` | **Fase 2 — `Overlay Profiles` Combináveis:** camada aditiva `overlay_profiles: [0..N]`, precedência não-destrutiva e descoberta por `aliases` (`popcine_ciclope`) | `025.A` | [Plano 025.B](plans/025.B-overlay-profiles-combinaveis-e-aliases.md) |
+| **025.C** | `P1` | Concluído (`1.12.0`) | `MINOR` | **Fase 3 — `Voice Envelope` + `character-presenter-25d@1.0.0` + Piloto Real:** extração `voice-envelope.json`, runtime 2.5D offline e publicação `ciclope-professor@1.0.0` | `025.A` + `025.B` | [Plano 025.C](plans/025.C-voice-envelope-e-character-presenter-25d.md) |
 
 ### Onda 2 — Pipeline de Modelos 3D `.glb` e `sculta` (`Plano 024`)
 
