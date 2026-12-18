@@ -156,6 +156,7 @@ class EngineJobQueue:
                 """
             )
             conn.execute("CREATE INDEX IF NOT EXISTS idx_engine_jobs_batch ON engine_jobs (batch_id)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_engine_jobs_created_at ON engine_jobs (created_at DESC)")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS engine_cancelled_batches (
@@ -497,15 +498,25 @@ class EngineJobQueue:
 
     def list_jobs(
         self, *, batch_id: str | None = None, project_id: str | None = None,
-        status: str | None = None, limit: int = 50,
+        status: str | None = None, limit: int = 50, include_result: bool = True,
     ) -> list[dict[str, Any]]:
         filters = {"batch_id": batch_id, "project_id": project_id, "status": status}
         clauses = [f"{key} = ?" for key, value in filters.items() if value]
         where = "WHERE " + " AND ".join(clauses) if clauses else ""
         params = [value for value in filters.values() if value]
+        columns = (
+            "*"
+            if include_result
+            else (
+                "job_id, batch_id, project_id, operation, status, stage, "
+                "created_at, started_at, finished_at, NULL AS result_json, error, "
+                "cancel_requested_at, cancelled_at, cancel_reason, remote_job_id, "
+                "wait_elapsed, run_elapsed, phase_at, progress_json"
+            )
+        )
         with self._lock, self._connect() as conn:
             rows = conn.execute(
-                f"SELECT * FROM engine_jobs {where} ORDER BY created_at DESC LIMIT ?",
+                f"SELECT {columns} FROM engine_jobs {where} ORDER BY created_at DESC LIMIT ?",
                 (*params, max(1, min(500, int(limit)))),
             )
             return [self._row_to_dict(row) for row in rows]

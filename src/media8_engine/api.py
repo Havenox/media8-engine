@@ -81,6 +81,26 @@ from media8_engine.schemas import (
 )
 
 
+_QUIET_POLL_PATHS = frozenset({"/health", "/v1/jobs", "/v1/satellites", "/v1/scheduler"})
+
+
+class _QuietPollingAccessFilter(logging.Filter):
+    """Suprime linhas de access log 200 OK de endpoints de polling contínuo."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) >= 5:
+            method = str(args[1])
+            raw_path = str(args[2])
+            try:
+                status_code = int(args[4])
+            except (TypeError, ValueError):
+                return True
+            if method == "GET" and status_code == 200 and raw_path.split("?", 1)[0] in _QUIET_POLL_PATHS:
+                return False
+        return True
+
+
 def _validate_id(project_id: str) -> str:
     if not project_id or any(c in project_id for c in ("/", "\\", "..")):
         raise HTTPException(status_code=400, detail="project_id inválido")
@@ -102,6 +122,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         level=getattr(logging, cfg.log_level.upper(), logging.INFO),
         format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s",
     )
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
+    access_logger = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, _QuietPollingAccessFilter) for f in access_logger.filters):
+        access_logger.addFilter(_QuietPollingAccessFilter())
     for d in (cfg.projects_dir, cfg.library_dir, cfg.archive_warm_dir, cfg.archive_cold_dir, cfg.jobs_dir, cfg.state_dir, cfg.ingest_tmp_dir):
         d.mkdir(parents=True, exist_ok=True)
 
@@ -356,8 +381,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         project_id: str | None = Query(default=None),
         job_status: str | None = Query(default=None, alias="status"),
         limit: int = Query(default=50, ge=1, le=500),
+        summary: bool = Query(default=False),
     ):
-        return {"jobs": job_queue.list_jobs(batch_id=batch_id, project_id=project_id, status=job_status, limit=limit)}
+        return {
+            "jobs": job_queue.list_jobs(
+                batch_id=batch_id,
+                project_id=project_id,
+                status=job_status,
+                limit=limit,
+                include_result=not summary,
+            )
+        }
 
     @app.get("/v1/jobs/{job_id}", dependencies=[Depends(require_api_key)])
     def get_engine_job(job_id: str):
