@@ -360,8 +360,8 @@ class VoiceboxSession:
         return await self.request("DELETE", f"/effects/presets/{preset_id}")
 
     async def open_audio_stream(self, generation_id: str, fmt: str = "wav") -> tuple[AsyncExitStack, httpx.Response]:
-        if fmt == "mp3":
-            return await self.open_stream("GET", f"/history/{generation_id}/export-audio", params={"format": "mp3"})
+        if fmt in ("mp3", "flac", "opus"):
+            return await self.open_stream("GET", f"/history/{generation_id}/export-audio", params={"format": fmt})
         return await self.open_stream("GET", f"/audio/{generation_id}")
 
     async def open_apply_effects_stream(
@@ -474,7 +474,7 @@ class VoiceboxSession:
         self,
         story_id: str,
         *,
-        fmt: str = "wav",
+        fmt: str = "mp3",
         chapters: str = "none",
     ) -> tuple[AsyncExitStack, httpx.Response]:
         return await self.open_stream(
@@ -770,7 +770,7 @@ class VoiceboxSession:
         self,
         script_id: str,
         *,
-        fmt: str = "wav",
+        fmt: str = "mp3",
         chapters: str = "none",
     ) -> tuple[AsyncExitStack, httpx.Response]:
         return await self.open_stream(

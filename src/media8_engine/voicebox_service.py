@@ -69,6 +69,15 @@ def _record_voice_provenance(proj: Path, entry: dict[str, Any]) -> None:
     tmp.replace(target)
 
 
+_AUDIO_MEDIA_TYPES = {
+    "mp3": "audio/mpeg",
+    "flac": "audio/flac",
+    "opus": "audio/opus",
+    "m4b": "audio/mp4",
+    "wav": "audio/wav",
+}
+
+
 class VoiceboxService:
     """Coordinates m8-voicebox calls with GPU scheduling and Portaria publishing."""
 
@@ -306,7 +315,7 @@ class VoiceboxService:
 
             if return_audio:
                 stack, resp = await self.session.open_audio_stream(gen_id, fmt=output_format)
-                media_type = "audio/mpeg" if output_format == "mp3" else "audio/wav"
+                media_type = _AUDIO_MEDIA_TYPES.get(output_format, "audio/wav")
                 dl_name = _safe_audio_filename(filename, default_stem="voice", ext=f".{output_format}")
 
                 async def _stream_and_cleanup() -> AsyncIterator[bytes]:
@@ -528,7 +537,7 @@ class VoiceboxService:
         self,
         story_id: str,
         *,
-        fmt: str = "wav",
+        fmt: str = "mp3",
         chapters: str = "none",
         project_id: str | None = None,
         target: str = "hf_assets",
@@ -586,7 +595,7 @@ class VoiceboxService:
                     except Exception:
                         pass
 
-        media_types = {"wav": "audio/wav", "mp3": "audio/mpeg", "m4b": "audio/mp4"}
+        media_types = _AUDIO_MEDIA_TYPES
         dl_name = _safe_audio_filename(filename, default_stem=f"story_{story_id[:8]}", ext=f".{fmt}")
 
         async def _stream_story() -> AsyncIterator[bytes]:
@@ -846,7 +855,7 @@ class VoiceboxService:
         self,
         script_id: str,
         *,
-        fmt: str = "wav",
+        fmt: str = "mp3",
         chapters: str = "none",
         project_id: str | None = None,
         target: str = "hf_assets",
@@ -903,7 +912,7 @@ class VoiceboxService:
             finally:
                 await stack.aclose()
 
-        media_types = {"wav": "audio/wav", "mp3": "audio/mpeg", "m4b": "audio/mp4"}
+        media_types = _AUDIO_MEDIA_TYPES
         dl_name = _safe_audio_filename(filename, default_stem=f"script_{script_id[:8]}", ext=f".{fmt}")
 
         async def _stream_script() -> AsyncIterator[bytes]:

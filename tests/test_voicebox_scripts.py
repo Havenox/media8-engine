@@ -69,8 +69,8 @@ def _build_fake_service():
     return svc, calls
 
 
-def test_engine_version_is_1_13_0():
-    assert ENGINE_VERSION == "1.13.0"
+def test_engine_version_is_1_13_1():
+    assert ENGINE_VERSION == "1.13.1"
 
 
 def test_rest_scripts_proxy_routes_and_wait_mode():
@@ -180,3 +180,19 @@ def test_mcp_m8_voice_scripts_covers_all_actions():
         assert json.loads(await fn(action="delete", script_id="scr-1"))["id"] == "scr-1"
 
     asyncio.run(_exercise())
+
+
+def test_export_formats_default_mp3_and_allow_flac_opus_wav():
+    from media8_engine.voicebox_api import VoiceGenerateRequest, VoiceStoryExportRequest
+    from media8_engine.voicebox_service import _AUDIO_MEDIA_TYPES
+
+    assert VoiceStoryExportRequest().format == "mp3"
+    for fmt in ("mp3", "flac", "opus", "m4b", "wav"):
+        assert VoiceStoryExportRequest(format=fmt).format == fmt
+        assert fmt in _AUDIO_MEDIA_TYPES
+    for fmt in ("mp3", "flac", "opus", "wav"):
+        assert VoiceGenerateRequest(text="oi", output_format=fmt).output_format == fmt
+    assert _AUDIO_MEDIA_TYPES["mp3"] == "audio/mpeg"
+    assert _AUDIO_MEDIA_TYPES["flac"] == "audio/flac"
+    assert _AUDIO_MEDIA_TYPES["opus"] == "audio/opus"
+    assert _AUDIO_MEDIA_TYPES["wav"] == "audio/wav"

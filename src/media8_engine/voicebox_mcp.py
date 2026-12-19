@@ -414,7 +414,7 @@ def register_core_voice_tools(
         volume: float | None = None,
         generation_ids: list[str] | None = None,
         version_id: str | None = None,
-        format: Literal["wav", "mp3", "m4b"] = "wav",
+        format: Literal["mp3", "flac", "opus", "m4b", "wav"] = "mp3",
         chapters: Literal["none", "auto"] = "none",
         project_id: str | None = None,
         target: Literal["inbox", "references", "recipe", "hf_assets"] = "hf_assets",
@@ -427,7 +427,7 @@ def register_core_voice_tools(
         request_id: str | None = None,
         batch_id: str | None = None,
     ) -> str:
-        """Gerencia timelines multi-voz (Stories) e exporta WAV/MP3/M4B direto para projetos HOT via Portaria."""
+        """Gerencia timelines multi-voz (Stories) e exporta MP3/FLAC/Opus/M4B/WAV (padrão MP3) direto para projetos HOT via Portaria."""
         svc = _svc()
         if action == "list":
             return json.dumps({"stories": await svc.session.list_stories()}, ensure_ascii=False, indent=2)
@@ -827,7 +827,7 @@ def register_core_voice_tools(
         request_id: str | None = None,
         batch_id: str | None = None,
         project_id: str | None = None,
-        format: Literal["wav", "mp3", "m4b"] = "wav",
+        format: Literal["mp3", "flac", "opus", "m4b", "wav"] = "mp3",
         chapters: Literal["none", "auto"] = "none",
         target: Literal["inbox", "references", "recipe", "hf_assets"] = "hf_assets",
         subdir: str = "voice",

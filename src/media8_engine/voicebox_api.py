@@ -53,7 +53,7 @@ class VoiceGenerateRequest(BaseModel):
     portaria_normalize: media_portaria.Normalize = "auto"
     ephemeral: bool = True
     return_audio: bool = False
-    output_format: Literal["wav", "mp3"] = "wav"
+    output_format: Literal["mp3", "flac", "opus", "wav"] = "wav"
 
 
 class VoiceGenerateBatchRequest(BaseModel):
@@ -87,7 +87,7 @@ class VoiceStoryAddItemRequest(BaseModel):
 
 
 class VoiceStoryExportRequest(BaseModel):
-    format: Literal["wav", "mp3", "m4b"] = "wav"
+    format: Literal["mp3", "flac", "opus", "m4b", "wav"] = "mp3"
     chapters: Literal["none", "auto"] = "none"
     project_id: str | None = None
     target: Literal["inbox", "references", "recipe", "hf_assets"] = "hf_assets"
