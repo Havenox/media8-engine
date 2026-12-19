@@ -27,3 +27,4 @@
 - [Plano 026 · História Estruturada no `m8-voicebox` (`0.3.0`), Auto-Ripple e `m8_voice_scripts` (`1.13.0`)](plano-026-m8-voicebox-historia-estruturada.md)
 - [Plano 027 · Playback em `/scripts`, Timeline Ultraleve (`peaks` + Canvas + Virtualização) e Fila Fidedigna (`m8-voicebox 0.3.1`)](plano-027-m8-voicebox-escalabilidade-timeline.md)
 - [Plano 028 · FLAC Lossless, Fila de Prioridade, Auto-Purga, Fonética Pré-TTS e Padrões `100/2/150/250` (`m8-voicebox 0.3.2`)](plano-028-m8-voicebox-flac-prioridade-purga-e-fonetica.md)
+- [Plano 029 · Pitch Preservado, Sincronismo Bidirecional, Zoom Fit e Exportação `MP3 > FLAC > Opus > M4B > WAV` (`m8-voicebox 0.3.3` + `media8-engine 1.13.1`)](plano-029-m8-voicebox-playback-pitch-sync-zoom-e-export-flac-opus.md)
