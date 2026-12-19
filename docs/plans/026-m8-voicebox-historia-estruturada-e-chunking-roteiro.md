@@ -1,6 +1,6 @@
 # Plano 026 — História Estruturada no `m8-voicebox` (Chunking PT-BR de Roteiros Longos, Seleção de Vozes, Auto-Ripple e API/MCP)
 
-- **Status:** Planejado (aguardando aprovação para execução)
+- **Status:** Concluído (`2026-12-19`) · [Estudo de Caso](../implementations/plano-026-m8-voicebox-historia-estruturada.md)
 - **Prioridade:** `P1`
 - **Data:** `2026-12-19`
 - **Origem:** [`VB-001` — `m8-voicebox/docs/BACKLOG.md`](../../../m8-voicebox/docs/BACKLOG.md#vb-001--roteiro-em-lote-nas-histórias-script-to-story-chunker--pré-render-seleção-de-vozes-e-fila-sequencial)
@@ -283,12 +283,12 @@ Projetado especificamente para roteiros longos (80–120+ blocos legíveis sem r
 ---
 
 ### Fase 5 — Cutover Seguro e Validação E2E em Produção (RTX 5070)
-- [ ] **5.1 Janela de ociosidade confirmada:** duas leituras seguidas (`10s`) em `GET http://localhost:8780/v1/scheduler` com `active == []`, `waiting == 0` e `0` jobs ativos.
-- [ ] **5.2 Backup e tags de rollback:** backup de `.env` e SQLite (`m8-voicebox` + `media8-engine`) em `C:\Users\Havenox\backups\media8\plano-026-<timestamp>` + tags `m8-voicebox:rollback-pre-plano026` e `m8-media8-engine:rollback-pre-plano026`.
-- [ ] **5.3 Cutover ordenado:**
+- [x] **5.1 Janela de ociosidade confirmada:** duas leituras seguidas (`10s`) em `GET http://localhost:8780/v1/scheduler` com `active == []`, `waiting == 0` e `0` jobs ativos.
+- [x] **5.2 Backup e tags de rollback:** backup de `.env` e SQLite (`m8-voicebox` + `media8-engine`) em `C:\Users\Havenox\backups\media8\plano-026-<timestamp>` + tags `m8-voicebox:rollback-pre-plano026` e `m8-media8-engine:rollback-pre-plano026`.
+- [x] **5.3 Cutover ordenado:**
   - `m8-voicebox 0.3.0`: `git pull --ff-only`, `docker compose up -d --build`, validar `/health` (`0.3.0`, `healthy`) e `docker exec m8-voicebox pytest -v m8_satellite/tests`.
   - `media8-engine 1.13.0`: `git pull --ff-only`, `docker compose up -d --no-deps --force-recreate media8-engine`, validar `/health` (`1.13.0`, satélites `ok`) e `docker exec media8-engine pytest -q`.
-- [ ] **5.4 Ensaio E2E ao vivo na RTX 5070:**
+- [x] **5.4 Ensaio E2E ao vivo na RTX 5070:**
   1. Enviar roteiro de teste com `25.000` chars para `/v1/voice/scripts/preview-split` → confirmar `0` frases cortadas no meio, `100%` preservação lexical, abreviações PT-BR intactas e distribuição equilibrada de blocos (`min_chars` / `2–3` frases).
   2. Criar script com 4 blocos curtos de 2 vozes diferentes (1 troca individual + 1 troca em lote), disparar `render` via `m8_voice_scripts`, confirmar ordem exata e `start_time_ms` contíguo (`gap = 200 ms`).
   3. Re-gerar bloco `#2` com texto mais longo (e voz trocada) via `regenerate_block` → confirmar substituição no slot `#2` e **Auto-Ripple exato** nos `start_time_ms` de `#3` e `#4` (sem overlap nem buraco!).
@@ -298,19 +298,19 @@ Projetado especificamente para roteiros longos (80–120+ blocos legíveis sem r
 ---
 
 ### Fase 6 — Fechamento Documental (e extensão opcional da CLI)
-- [ ] **6.1** Marcar todos os itens `[x]` neste plano, criar o estudo de caso canônico em `docs/implementations/plano-026-m8-voicebox-historia-estruturada.md`, atualizar `docs/README.md`, `docs/implementations/README.md`, `docs/backlog.md`, `m8-voicebox/docs/BACKLOG.md`, `Havenox-PC/servicos/m8-voicebox.md` e `Havenox-PC/docs/logs/action-log.md`.
+- [x] **6.1** Marcar todos os itens `[x]` neste plano, criar o estudo de caso canônico em `docs/implementations/plano-026-m8-voicebox-historia-estruturada.md`, atualizar `docs/README.md`, `docs/implementations/README.md`, `docs/backlog.md`, `m8-voicebox/docs/BACKLOG.md`, `Havenox-PC/servicos/m8-voicebox.md` e `Havenox-PC/docs/logs/action-log.md`.
 - [ ] **6.2 (Opcional / pós-cutover)** Avaliar adição de subcomando `m8.py voice script ...` no cliente `media8-engine-client` respeitando SemVer (`min_server_version`).
 
 ---
 
 ## 6. Critérios de Aceite
 
-- [ ] A tela tradicional **Histórias** (`/stories`) permanece 100% preservada e limpa (sem `backing_story_id` de scripts estruturados aparecendo nela).
-- [ ] Todos os parâmetros de chunking (`chunk_mode`, `min_chars`, `max_sentences`, `soft_max_chars`, `hard_max_chars`, `detect_speakers`, `respect_paragraphs`, `tail_merge`), `default_gap_ms` e padrões de voz/idioma/motor/efeito são configuráveis globalmente em **`Configurações → Histórias Estruturadas`** (`/settings/structured-stories`) e podem ser sobrescritos por história (`use_custom_settings`) com reset em 1 clique e auto-ripple ao alterar `default_gap_ms`.
-- [ ] Novo menu lateral **`História Estruturada`** (`/scripts`) aceita roteiros de `25.000+` caracteres com lista compacta fluida e timeline inferior reaproveitada.
-- [ ] Chunker determinístico PT-BR nunca corta frase no meio, respeita o gate `min_chars` (acumulando além de 3 frases quando muito curtas) e `soft_max_chars` (2 frases quando médias), preserva abreviações PT-BR e 100% do texto.
-- [ ] Troca de voz funciona tanto clicando no avatar de um bloco quanto em lote (seleção múltipla), com compatibilidade automática de motor.
-- [ ] Geração roda 100% no servidor (zero tempestade de SSEs), respeita FIFO justo com o `hf-renderer` e mantém blocos persistidos mesmo recarregando o navegador.
-- [ ] Re-gerar um bloco com novo texto/voz/seed substitui o áudio no mesmo slot e executa **Auto-Ripple** automático em todos os blocos seguintes com `gap` padrão configurável.
-- [ ] Paridade completa exposta em `media8-engine 1.13.0` via `/v1/voice/scripts/*` e tool MCP `m8_voice_scripts`.
-- [ ] Zero impacto em projetos reais (`D:\M8StudioData`), gerações existentes e demais satélites.
+- [x] A tela tradicional **Histórias** (`/stories`) permanece 100% preservada e limpa (sem `backing_story_id` de scripts estruturados aparecendo nela).
+- [x] Todos os parâmetros de chunking (`chunk_mode`, `min_chars`, `max_sentences`, `soft_max_chars`, `hard_max_chars`, `detect_speakers`, `respect_paragraphs`, `tail_merge`), `default_gap_ms` e padrões de voz/idioma/motor/efeito são configuráveis globalmente em **`Configurações → Histórias Estruturadas`** (`/settings/structured-stories`) e podem ser sobrescritos por história (`use_custom_settings`) com reset em 1 clique e auto-ripple ao alterar `default_gap_ms`.
+- [x] Novo menu lateral **`História Estruturada`** (`/scripts`) aceita roteiros de `25.000+` caracteres com lista compacta fluida e timeline inferior reaproveitada.
+- [x] Chunker determinístico PT-BR nunca corta frase no meio, respeita o gate `min_chars` (acumulando além de 3 frases quando muito curtas) e `soft_max_chars` (2 frases quando médias), preserva abreviações PT-BR e 100% do texto.
+- [x] Troca de voz funciona tanto clicando no avatar de um bloco quanto em lote (seleção múltipla), com compatibilidade automática de motor.
+- [x] Geração roda 100% no servidor (zero tempestade de SSEs), respeita FIFO justo com o `hf-renderer` e mantém blocos persistidos mesmo recarregando o navegador.
+- [x] Re-gerar um bloco com novo texto/voz/seed substitui o áudio no mesmo slot e executa **Auto-Ripple** automático em todos os blocos seguintes com `gap` padrão configurável.
+- [x] Paridade completa exposta em `media8-engine 1.13.0` via `/v1/voice/scripts/*` e tool MCP `m8_voice_scripts`.
+- [x] Zero impacto em projetos reais (`D:\M8StudioData`), gerações existentes e demais satélites.
