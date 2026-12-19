@@ -818,3 +818,104 @@ class VoiceboxService:
             ),
             cache_key=("llm", model_size or "personality"),
         )
+
+    # ---------------- Structured Stories (História Estruturada) ----------------
+
+    async def wait_for_script_idle(
+        self,
+        script_id: str,
+        *,
+        poll_interval_sec: float = 0.5,
+        timeout_sec: float = 600.0,
+    ) -> dict[str, Any]:
+        """Poll GET /scripts/{id} without holding ResidentGpuLane so satellite schedules fairly."""
+        deadline = asyncio.get_running_loop().time() + timeout_sec
+        while True:
+            detail = await self.session.get_script(script_id)
+            metrics = detail.get("metrics") or {}
+            if int(metrics.get("active_count", 0)) == 0:
+                return detail
+            if asyncio.get_running_loop().time() >= deadline:
+                raise HTTPException(
+                    status_code=504,
+                    detail=f"Timeout aguardando conclusão da fila do roteiro '{script_id}'.",
+                )
+            await asyncio.sleep(poll_interval_sec)
+
+    async def export_script_to_project(
+        self,
+        script_id: str,
+        *,
+        fmt: str = "wav",
+        chapters: str = "none",
+        project_id: str | None = None,
+        target: str = "hf_assets",
+        subdir: str = "voice",
+        filename: str | None = None,
+        overwrite: bool = False,
+        portaria_normalize: media_portaria.Normalize = "auto",
+    ) -> dict[str, Any] | StreamingResponse:
+        proj: Path | None = None
+        clean_pid = project_id.strip() if project_id and project_id.strip() else None
+        if clean_pid:
+            with mutation(self.settings, clean_pid, hold_dependencies=False):
+                proj = transfer.ensure_project_hot_for_write(self.settings, clean_pid).resolve()
+
+        stack, resp = await self.session.open_script_export_stream(script_id, fmt=fmt, chapters=chapters)
+        if proj is not None and clean_pid is not None:
+            try:
+                eff_subdir = subdir if target == "hf_assets" else ""
+                safe_name = _safe_audio_filename(filename, default_stem=f"script_{script_id[:8]}", ext=f".{fmt}")
+                dest = transfer._destination(proj, target, eff_subdir, safe_name)
+                receipt = await transfer._write_stream_atomic(
+                    settings=self.settings,
+                    proj=proj,
+                    dest=dest,
+                    target=target,
+                    project_id=proj.name,
+                    chunks=resp.aiter_bytes(1 << 20),
+                    overwrite=overwrite,
+                    expected_sha256=None,
+                    origin="voicebox_script",
+                    normalize=portaria_normalize,
+                    scheduler=self.scheduler,
+                    cpu_pool=self.portaria_cpu,
+                    provenance={
+                        "origin": "m8-voicebox-script",
+                        "script_id": script_id,
+                        "format": fmt,
+                        "chapters": chapters,
+                    },
+                )
+                with mutation(self.settings, clean_pid, hold_dependencies=False):
+                    _record_voice_provenance(
+                        proj,
+                        {
+                            "origin": "m8-voicebox-script",
+                            "script_id": script_id,
+                            "format": fmt,
+                            "created_at": datetime.now(UTC).isoformat(),
+                            "stored_path": receipt["stored_path"],
+                            "stored_sha256": receipt["stored_sha256"],
+                        },
+                    )
+                return {"script_id": script_id, **receipt}
+            finally:
+                await stack.aclose()
+
+        media_types = {"wav": "audio/wav", "mp3": "audio/mpeg", "m4b": "audio/mp4"}
+        dl_name = _safe_audio_filename(filename, default_stem=f"script_{script_id[:8]}", ext=f".{fmt}")
+
+        async def _stream_script() -> AsyncIterator[bytes]:
+            try:
+                async for chunk in resp.aiter_bytes(1 << 20):
+                    if chunk:
+                        yield chunk
+            finally:
+                await stack.aclose()
+
+        return StreamingResponse(
+            _stream_script(),
+            media_type=media_types.get(fmt, "audio/wav"),
+            headers={"Content-Disposition": f'attachment; filename="{dl_name}"'},
+        )

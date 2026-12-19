@@ -752,4 +752,158 @@ def create_voicebox_router(
             )
         )
 
+    # ---------------- Structured Stories (História Estruturada) ----------------
+
+    @router.get("/scripts/settings")
+    async def voice_scripts_get_settings():
+        return await _call(service.session.get_script_settings())
+
+    @router.put("/scripts/settings")
+    async def voice_scripts_update_settings(body: dict[str, Any]):
+        return await _call(service.session.update_script_settings(body))
+
+    @router.post("/scripts/preview-split")
+    async def voice_scripts_preview_split(body: dict[str, Any]):
+        return await _call(service.session.preview_script_split(body))
+
+    @router.get("/scripts")
+    async def voice_scripts_list():
+        return await _call(service.session.list_scripts())
+
+    @router.post("/scripts")
+    async def voice_scripts_create(body: dict[str, Any]):
+        return await _call(service.session.create_script(body))
+
+    @router.get("/scripts/{script_id}")
+    async def voice_scripts_get(script_id: str):
+        return await _call(service.session.get_script(script_id))
+
+    @router.patch("/scripts/{script_id}")
+    async def voice_scripts_update(script_id: str, body: dict[str, Any]):
+        return await _call(service.session.update_script(script_id, body))
+
+    @router.delete("/scripts/{script_id}")
+    async def voice_scripts_delete(script_id: str):
+        return await _call(service.session.delete_script(script_id))
+
+    @router.post("/scripts/{script_id}/split")
+    async def voice_scripts_split(script_id: str, body: dict[str, Any]):
+        return await _call(service.session.split_script(script_id, body))
+
+    @router.post("/scripts/{script_id}/blocks/bulk-update")
+    async def voice_scripts_blocks_bulk_update(script_id: str, body: dict[str, Any]):
+        return await _call(service.session.bulk_update_script_blocks(script_id, body))
+
+    @router.put("/scripts/{script_id}/blocks/reorder")
+    async def voice_scripts_blocks_reorder(script_id: str, body: dict[str, Any]):
+        return await _call(service.session.reorder_script_blocks(script_id, list(body.get("block_ids") or [])))
+
+    @router.patch("/scripts/{script_id}/blocks/{block_id}")
+    async def voice_scripts_block_update(script_id: str, block_id: str, body: dict[str, Any]):
+        return await _call(service.session.update_script_block(script_id, block_id, body))
+
+    @router.post("/scripts/{script_id}/blocks/{block_id}/split")
+    async def voice_scripts_block_split(script_id: str, block_id: str, body: dict[str, Any] | None = None):
+        return await _call(service.session.split_script_block(script_id, block_id, body))
+
+    @router.post("/scripts/{script_id}/blocks/{block_id}/merge")
+    async def voice_scripts_block_merge(script_id: str, block_id: str, body: dict[str, Any] | None = None):
+        return await _call(service.session.merge_script_blocks(script_id, block_id, body))
+
+    @router.delete("/scripts/{script_id}/blocks/{block_id}")
+    async def voice_scripts_block_delete(script_id: str, block_id: str):
+        return await _call(service.session.delete_script_block(script_id, block_id))
+
+    @router.post("/scripts/{script_id}/render")
+    async def voice_scripts_render(
+        script_id: str,
+        body: dict[str, Any] | None = None,
+        wait: bool = Query(default=False),
+        async_job: bool = Query(default=False),
+        batch_id: str | None = Query(default=None),
+        request_id: str | None = Query(default=None),
+    ):
+        req_body = body if body is not None else {"all_pending": True}
+
+        async def _exec():
+            enq = await service.session.render_script(script_id, req_body)
+            if wait or async_job:
+                detail = await service.wait_for_script_idle(script_id)
+                return {"render": enq, "script": detail}
+            return enq
+
+        return await run_or_enqueue(
+            async_job,
+            batch_id,
+            None,
+            "voice_script_render",
+            lambda: _call(_exec()),
+            request_id=request_id,
+            payload={"script_id": script_id, **req_body},
+        )
+
+    @router.post("/scripts/{script_id}/cancel")
+    async def voice_scripts_cancel(script_id: str):
+        return await _call(service.session.cancel_script(script_id))
+
+    @router.post("/scripts/{script_id}/blocks/{block_id}/regenerate")
+    async def voice_scripts_block_regenerate(
+        script_id: str,
+        block_id: str,
+        body: dict[str, Any] | None = None,
+        wait: bool = Query(default=False),
+        async_job: bool = Query(default=False),
+        batch_id: str | None = Query(default=None),
+        request_id: str | None = Query(default=None),
+    ):
+        req_body = body or {}
+
+        async def _exec():
+            res = await service.session.regenerate_script_block(script_id, block_id, req_body)
+            if wait or async_job:
+                return await service.wait_for_script_idle(script_id)
+            return res
+
+        return await run_or_enqueue(
+            async_job,
+            batch_id,
+            None,
+            "voice_script_regenerate_block",
+            lambda: _call(_exec()),
+            request_id=request_id,
+            payload={"script_id": script_id, "block_id": block_id, **req_body},
+        )
+
+    @router.post("/scripts/{script_id}/export")
+    async def voice_scripts_export(
+        script_id: str,
+        req: VoiceStoryExportRequest,
+        async_job: bool = Query(default=False),
+        batch_id: str | None = Query(default=None),
+        request_id: str | None = Query(default=None),
+    ):
+        if async_job and not req.project_id:
+            raise HTTPException(status_code=400, detail="async_job=true exige project_id no export de script.")
+        return await run_or_enqueue(
+            async_job,
+            batch_id,
+            req.project_id,
+            "voice_script_export",
+            lambda: _call(
+                service.export_script_to_project(
+                    script_id,
+                    fmt=req.format,
+                    chapters=req.chapters,
+                    project_id=req.project_id,
+                    target=req.target,
+                    subdir=req.subdir,
+                    filename=req.filename,
+                    overwrite=req.overwrite,
+                    portaria_normalize=req.portaria_normalize,
+                )
+            ),
+            request_id=request_id,
+            payload={"script_id": script_id, **req.model_dump(mode="json")},
+        )
+
     return router

@@ -3,7 +3,7 @@
 Registro oficial de iniciativas planejadas, evoluções arquiteturais e pendências técnicas da `media8-engine` que ainda não entraram em execução.
 
 - **Versão atual da engine em produção:** `1.12.0` ([`__init__.py`](../src/media8_engine/__init__.py))
-- **Última atualização:** `2026-12-18`
+- **Última atualização:** `2026-12-19`
 
 ---
 
@@ -53,7 +53,7 @@ Registro oficial de iniciativas planejadas, evoluções arquiteturais e pendênc
 | ID | Prioridade | Status | SemVer | Iniciativa | Pré-requisitos | Plano Canônico |
 | :--- | :---: | :--- | :---: | :--- | :--- | :--- |
 | **022.B–D** | `P1` / `P2` | Planejado | `MINOR` | **Integração do satélite `m8-stems` (`1.12.0`):** 8º satélite, `ResidentGpuLane`, rotas `/v1/stems/*`, +2 tools MCP (`51` no total) e backend opcional Meta SAM-Audio Lite | `022.A` (`m8-stems` standalone em `:8796`) | [Plano 022](plans/022-satelite-m8-stems.md) |
-| **VB-001** | `P1` | Backlog | `MINOR` | **Roteiro em Lote nas Histórias (`m8-voicebox`):** aba de colagem de roteiro gigante com chunking (2–3 frases, determinístico PT-BR ou LLM pequeno) plotado pré-render, troca de voz por avatar ou em massa, fila sequencial e paridade API/MCP (`m8_voice_stories`) | `m8-voicebox 0.2.0` (Plano 020) | [`m8-voicebox` Backlog (`VB-001`)](../../m8-voicebox/docs/BACKLOG.md#vb-001--roteiro-em-lote-nas-histórias-script-to-story-chunker--pré-render-seleção-de-vozes-e-fila-sequencial) |
+| **VB-001** | `P1` | Planejado ([Plano 026](plans/026-m8-voicebox-historia-estruturada-e-chunking-roteiro.md)) | `MINOR` | **História Estruturada no `m8-voicebox` (`/scripts`):** menu lateral próprio sem alterar `/stories`, chunking PT-BR de roteiros `25k+` chars (gate `min_chars`, 2–3 frases, zero corte no meio, LLM opcional), troca de voz por avatar/em lote, fila server-side, Auto-Ripple e API/MCP (`m8_voice_scripts`) | `m8-voicebox 0.2.0` (Plano 020) | [Plano 026](plans/026-m8-voicebox-historia-estruturada-e-chunking-roteiro.md) · [`m8-voicebox` Backlog (`VB-001`)](../../m8-voicebox/docs/BACKLOG.md#vb-001--roteiro-em-lote-nas-histórias-script-to-story-chunker--pré-render-seleção-de-vozes-e-fila-sequencial) |
 
 ---
 

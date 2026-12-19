@@ -657,3 +657,124 @@ class VoiceboxSession:
             json_body=payload,
             include_lease=include_lease,
         )
+
+    # ---------------- Structured Stories (História Estruturada — /scripts/*) ----------------
+
+    async def get_script_settings(self) -> dict[str, Any]:
+        return await self.request("GET", "/scripts/settings")
+
+    async def update_script_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return await self.request("PUT", "/scripts/settings", json_body=payload)
+
+    async def list_scripts(self) -> Any:
+        return await self.request("GET", "/scripts")
+
+    async def create_script(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return await self.request("POST", "/scripts", json_body=payload)
+
+    async def get_script(self, script_id: str) -> dict[str, Any]:
+        return await self.request("GET", f"/scripts/{script_id}")
+
+    async def update_script(self, script_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return await self.request("PATCH", f"/scripts/{script_id}", json_body=payload)
+
+    async def delete_script(self, script_id: str) -> dict[str, Any]:
+        return await self.request("DELETE", f"/scripts/{script_id}")
+
+    async def preview_script_split(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return await self.request("POST", "/scripts/preview-split", json_body=payload)
+
+    async def split_script(self, script_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return await self.request("POST", f"/scripts/{script_id}/split", json_body=payload)
+
+    async def update_script_block(
+        self,
+        script_id: str,
+        block_id: str,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        return await self.request("PATCH", f"/scripts/{script_id}/blocks/{block_id}", json_body=payload)
+
+    async def bulk_update_script_blocks(
+        self,
+        script_id: str,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        return await self.request("POST", f"/scripts/{script_id}/blocks/bulk-update", json_body=payload)
+
+    async def split_script_block(
+        self,
+        script_id: str,
+        block_id: str,
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return await self.request(
+            "POST",
+            f"/scripts/{script_id}/blocks/{block_id}/split",
+            json_body=payload or {},
+        )
+
+    async def merge_script_blocks(
+        self,
+        script_id: str,
+        block_id: str,
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return await self.request(
+            "POST",
+            f"/scripts/{script_id}/blocks/{block_id}/merge",
+            json_body=payload or {},
+        )
+
+    async def reorder_script_blocks(
+        self,
+        script_id: str,
+        block_ids: list[str],
+    ) -> dict[str, Any]:
+        return await self.request(
+            "PUT",
+            f"/scripts/{script_id}/blocks/reorder",
+            json_body={"block_ids": block_ids},
+        )
+
+    async def delete_script_block(self, script_id: str, block_id: str) -> dict[str, Any]:
+        return await self.request("DELETE", f"/scripts/{script_id}/blocks/{block_id}")
+
+    async def render_script(
+        self,
+        script_id: str,
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return await self.request(
+            "POST",
+            f"/scripts/{script_id}/render",
+            json_body=payload if payload is not None else {"all_pending": True},
+        )
+
+    async def cancel_script(self, script_id: str) -> dict[str, Any]:
+        return await self.request("POST", f"/scripts/{script_id}/cancel")
+
+    async def regenerate_script_block(
+        self,
+        script_id: str,
+        block_id: str,
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return await self.request(
+            "POST",
+            f"/scripts/{script_id}/blocks/{block_id}/regenerate",
+            json_body=payload or {},
+        )
+
+    async def open_script_export_stream(
+        self,
+        script_id: str,
+        *,
+        fmt: str = "wav",
+        chapters: str = "none",
+    ) -> tuple[AsyncExitStack, httpx.Response]:
+        return await self.open_stream(
+            "GET",
+            f"/scripts/{script_id}/export-audio",
+            params={"format": fmt, "chapters": chapters},
+        )

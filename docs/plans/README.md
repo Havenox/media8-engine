@@ -21,3 +21,4 @@
   - [Fase 1 (`025.A`) — Asset Library Central Versionada, Promoção Server-Side e Lock Aditivo](025.A-asset-library-central-versionada-e-promocao.md)
   - [Fase 2 (`025.B`) — Overlay Profiles Combináveis, Precedência e Descoberta por Aliases](025.B-overlay-profiles-combinaveis-e-aliases.md)
   - [Fase 3 (`025.C`) — Voice Envelope, Skill `character-presenter-25d@1.0.0` e Piloto `popcine-ciclope`](025.C-voice-envelope-e-character-presenter-25d.md)
+- [Plano 026 — História Estruturada no `m8-voicebox` (Chunking PT-BR de Roteiros Longos, Seleção de Vozes, Auto-Ripple e API/MCP)](026-m8-voicebox-historia-estruturada-e-chunking-roteiro.md)

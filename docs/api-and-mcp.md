@@ -154,7 +154,7 @@ Os jobs expõem `waiting_resource`, `cancelling`, `wait_duration_sec`, `run_dura
 
 Conflitos de entrega usam `409` com `code`, `studio_url`, `composition_hash`, `revision` e `qa_pending`. Os códigos são `approval_required`, `approval_stale`, `autopilot_authorization_required`, `visual_qa_required` e `visual_qa_blocked`. Jobs que ficaram obsoletos na fila devolvem `approval_stale` no resultado. Em MCP, conflitos imediatos vêm no resultado da ferramenta com `status_code: 409`. [Plano 011](implementations/plano-011-semver-autoupdate-e-trava-aprovacao.md)
 
-## MCP · 55 tools
+## MCP · 56 tools
 
 Transporte Streamable HTTP em `/mcp/`. Configure o Bearer da engine no cliente quando a chave estiver habilitada. Um `?` após o argumento indica valor opcional.
 
@@ -206,6 +206,7 @@ Transporte Streamable HTTP em `/mcp/`. Configure o Bearer da engine no cliente q
 | `m8_voice_generate` | `text?, items?, profile_id?, brand_kit_id?, project_id?, target?, ...` | Sintetiza fala única ou em lote nos 9 engines, aplica `Brand-Kit.voice`/glossário fonético e publica na Portaria (`inbox` FLAC / `hf_assets` Opus) com limpeza efêmera. |
 | `m8_voice_effects` | `action?, preset_id?, project_id?, source_rel?, effects_chain?, ...` | Catálogo `pedalboard`, CRUD de presets e aplicação direta em áudios existentes de projetos HOT. |
 | `m8_voice_stories` | `action?, story_id?, item_id?, project_id?, format?, chapters?, ...` | CRUD e edição de timelines multi-voz (*Stories*) com export WAV/MP3/M4B direto para projetos HOT via Portaria. |
+| `m8_voice_scripts` | `action?, script_id?, block_id?, block_ids?, name?, text?, wait?, async_job?, request_id?, project_id?, format?, chapters?, payload?` | Histórias Estruturadas (`Plano 026`): padrões globais/personalizados, chunking PT-BR (2–3 frases com gate `min_chars`), fila server-side, re-geração no slot com Auto-Ripple e export via Portaria. |
 | `m8_voice_dub` | `action?, dub_project_id?, project_id?, relative_path?, language?, ...` | Pipeline completo de dublagem de vídeo/áudio zero-copy (análise, tradução, encurtamento, síntese, locutores e export na Portaria). |
 | `m8_voice_captures` | `action?, capture_id?, profile_id?, text?, ...` | Capturas gravadas na UI, refinamento, promoção para amostra de voz e `compose`/`rewrite` em personalidade LLM. |
 | `m8_library_assets_list` | `type?, tag?, q?, latest_only?` | Lista assets versionados publicados na Asset Library central (2.5D, 3D, fontes, logos). |
@@ -217,7 +218,7 @@ Transporte Streamable HTTP em `/mcp/`. Configure o Bearer da engine no cliente q
 
 ### Voz, Dublagem e Stories (`/v1/voice/*`)
 
-Todas as rotas `/v1/voice/*` exigem `X-API-Key` / `Bearer`. Operações pesadas (`/v1/voice/generate`, `/v1/voice/generate/batch`, `/v1/voice/profiles/{id}/samples-from-project`, `/v1/voice/audio/apply-effects`, `/v1/voice/models/download`, `/v1/voice/stories/{id}/export`, `/v1/voice/dub/projects*`) aceitam `async_job=true&request_id=<id>&batch_id=<lote>` (Plano 017) e entregam áudio/vídeo diretamente na Portaria de Mídia. Gerações GPU entram na `ResidentGpuLane` de `m8-voicebox` enquanto engines puramente CPU (`kokoro`, `pedalboard`) rodam sem bloquear a RTX 5070. [Plano 019](implementations/plano-019-satelite-m8-voicebox.md)
+Todas as rotas `/v1/voice/*` exigem `X-API-Key` / `Bearer`. Operações pesadas (`/v1/voice/generate`, `/v1/voice/generate/batch`, `/v1/voice/profiles/{id}/samples-from-project`, `/v1/voice/audio/apply-effects`, `/v1/voice/models/download`, `/v1/voice/stories/{id}/export`, `/v1/voice/scripts/{id}/render`, `/v1/voice/scripts/{id}/blocks/{bid}/regenerate`, `/v1/voice/scripts/{id}/export`, `/v1/voice/dub/projects*`) aceitam `async_job=true&request_id=<id>&batch_id=<lote>` (Plano 017) e entregam áudio/vídeo diretamente na Portaria de Mídia. Gerações GPU entram na `ResidentGpuLane` de `m8-voicebox` enquanto engines puramente CPU (`kokoro`, `pedalboard`) rodam sem bloquear a RTX 5070. [Plano 019](implementations/plano-019-satelite-m8-voicebox.md) · [Plano 026](plans/026-m8-voicebox-historia-estruturada-e-chunking-roteiro.md)
 
 ## Catálogo de projetos e fila genérica
 

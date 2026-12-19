@@ -792,3 +792,215 @@ def register_core_voice_tools(
                 indent=2,
             )
         raise ValueError(f"Ação inválida: {action}")
+
+    @mcp.tool()
+    async def m8_voice_scripts(
+        action: Literal[
+            "get_settings",
+            "update_settings",
+            "list",
+            "create",
+            "get",
+            "update",
+            "delete",
+            "preview_split",
+            "split",
+            "update_block",
+            "bulk_update",
+            "split_block",
+            "merge_blocks",
+            "reorder",
+            "delete_block",
+            "render",
+            "cancel",
+            "regenerate_block",
+            "export",
+        ] = "list",
+        script_id: str | None = None,
+        block_id: str | None = None,
+        block_ids: list[str] | None = None,
+        name: str | None = None,
+        text: str | None = None,
+        mode: str = "replace",
+        wait: bool = False,
+        async_job: bool = False,
+        request_id: str | None = None,
+        batch_id: str | None = None,
+        project_id: str | None = None,
+        format: Literal["wav", "mp3", "m4b"] = "wav",
+        chapters: Literal["none", "auto"] = "none",
+        target: Literal["inbox", "references", "recipe", "hf_assets"] = "hf_assets",
+        subdir: str = "voice",
+        filename: str | None = None,
+        overwrite: bool = False,
+        payload: dict[str, Any] | None = None,
+    ) -> str:
+        """Gerencia Histórias Estruturadas (roteiros longos PT-BR em blocos, configurações globais/personalizadas, fila server-side, re-geração com Auto-Ripple e exportação)."""
+        svc = _svc()
+        data = dict(payload or {})
+
+        if action == "get_settings":
+            return json.dumps(await svc.session.get_script_settings(), ensure_ascii=False, indent=2)
+        if action == "update_settings":
+            return json.dumps(await svc.session.update_script_settings(data), ensure_ascii=False, indent=2)
+        if action == "list":
+            return json.dumps(await svc.session.list_scripts(), ensure_ascii=False, indent=2)
+        if action == "preview_split":
+            if text and "text" not in data:
+                data["text"] = text
+            if script_id and "script_id" not in data:
+                data["script_id"] = script_id
+            if not data.get("text"):
+                raise ValueError("text obrigatório para preview_split.")
+            return json.dumps(await svc.session.preview_script_split(data), ensure_ascii=False, indent=2)
+        if action == "create":
+            if name and "name" not in data:
+                data["name"] = name
+            if text and "raw_script" not in data:
+                data["raw_script"] = text
+            if not data.get("name"):
+                raise ValueError("name obrigatório para create.")
+            return json.dumps(await svc.session.create_script(data), ensure_ascii=False, indent=2)
+
+        if not script_id:
+            raise ValueError(f"script_id obrigatório para action='{action}'.")
+
+        if action == "get":
+            return json.dumps(await svc.session.get_script(script_id), ensure_ascii=False, indent=2)
+        if action == "update":
+            return json.dumps(await svc.session.update_script(script_id, data), ensure_ascii=False, indent=2)
+        if action == "delete":
+            return json.dumps(await svc.session.delete_script(script_id), ensure_ascii=False, indent=2)
+        if action == "split":
+            if text and "text" not in data:
+                data["text"] = text
+            data.setdefault("mode", mode)
+            if not data.get("text"):
+                raise ValueError("text obrigatório para split.")
+            return json.dumps(await svc.session.split_script(script_id, data), ensure_ascii=False, indent=2)
+        if action == "bulk_update":
+            if block_ids is not None and "block_ids" not in data:
+                data["block_ids"] = block_ids
+            return json.dumps(await svc.session.bulk_update_script_blocks(script_id, data), ensure_ascii=False, indent=2)
+        if action == "reorder":
+            ids = block_ids or list(data.get("block_ids") or [])
+            if not ids:
+                raise ValueError("block_ids obrigatório para reorder.")
+            return json.dumps(await svc.session.reorder_script_blocks(script_id, ids), ensure_ascii=False, indent=2)
+        if action == "cancel":
+            return json.dumps(await svc.session.cancel_script(script_id), ensure_ascii=False, indent=2)
+
+        if action == "render":
+            if block_ids is not None and "block_ids" not in data:
+                data["block_ids"] = block_ids
+            data.setdefault("all_pending", not bool(data.get("block_ids")))
+            if async_job:
+                async def _render_job():
+                    enq = await svc.session.render_script(script_id, data)
+                    detail = await svc.wait_for_script_idle(script_id)
+                    return {"render": enq, "script": detail}
+
+                ticket = enqueue(
+                    _render_job,
+                    project_id=project_id,
+                    operation="voice_script_render",
+                    request_id=request_id,
+                    batch_id=batch_id,
+                    payload={"script_id": script_id, **data},
+                    needs_resource=False,
+                )
+                return ticket_json(ticket)
+            enq = await svc.session.render_script(script_id, data)
+            if wait:
+                detail = await svc.wait_for_script_idle(script_id)
+                return json.dumps({"render": enq, "script": detail}, ensure_ascii=False, indent=2)
+            return json.dumps(enq, ensure_ascii=False, indent=2)
+
+        if action == "export":
+            if not project_id:
+                raise ValueError("project_id obrigatório para export via MCP (salva via Portaria no projeto).")
+            if async_job:
+                ticket = enqueue(
+                    lambda: svc.export_script_to_project(
+                        script_id,
+                        fmt=format,
+                        chapters=chapters,
+                        project_id=project_id,
+                        target=target,
+                        subdir=subdir,
+                        filename=filename,
+                        overwrite=overwrite,
+                    ),
+                    project_id=project_id,
+                    operation="voice_script_export",
+                    request_id=request_id,
+                    batch_id=batch_id,
+                    payload={"script_id": script_id, "format": format, "chapters": chapters},
+                    needs_resource=False,
+                )
+                return ticket_json(ticket)
+            res = await svc.export_script_to_project(
+                script_id,
+                fmt=format,
+                chapters=chapters,
+                project_id=project_id,
+                target=target,
+                subdir=subdir,
+                filename=filename,
+                overwrite=overwrite,
+            )
+            return json.dumps(res, ensure_ascii=False, indent=2, default=str)
+
+        if not block_id:
+            raise ValueError(f"block_id obrigatório para action='{action}'.")
+
+        if action == "update_block":
+            if text and "text" not in data:
+                data["text"] = text
+            return json.dumps(
+                await svc.session.update_script_block(script_id, block_id, data),
+                ensure_ascii=False,
+                indent=2,
+            )
+        if action == "split_block":
+            return json.dumps(
+                await svc.session.split_script_block(script_id, block_id, data),
+                ensure_ascii=False,
+                indent=2,
+            )
+        if action == "merge_blocks":
+            return json.dumps(
+                await svc.session.merge_script_blocks(script_id, block_id, data),
+                ensure_ascii=False,
+                indent=2,
+            )
+        if action == "delete_block":
+            return json.dumps(
+                await svc.session.delete_script_block(script_id, block_id),
+                ensure_ascii=False,
+                indent=2,
+            )
+        if action == "regenerate_block":
+            if text and "text" not in data:
+                data["text"] = text
+            if async_job:
+                async def _regen_job():
+                    await svc.session.regenerate_script_block(script_id, block_id, data)
+                    return await svc.wait_for_script_idle(script_id)
+
+                ticket = enqueue(
+                    _regen_job,
+                    project_id=project_id,
+                    operation="voice_script_regenerate_block",
+                    request_id=request_id,
+                    batch_id=batch_id,
+                    payload={"script_id": script_id, "block_id": block_id, **data},
+                    needs_resource=False,
+                )
+                return ticket_json(ticket)
+            res = await svc.session.regenerate_script_block(script_id, block_id, data)
+            if wait:
+                res = await svc.wait_for_script_idle(script_id)
+            return json.dumps(res, ensure_ascii=False, indent=2)
+
+        raise ValueError(f"Ação inválida: {action}")
