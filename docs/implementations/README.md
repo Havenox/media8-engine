@@ -25,3 +25,4 @@
 - [Plano 023 · Blindagem NVENC contra fallback silencioso para `libx264`](plano-023-blindagem-nvenc-fallback-libx264.md)
 - [Plano 025 · Biblioteca Central de Assets, Overlay Profiles Combináveis e Voice Envelope (`1.12.0`)](plano-025-biblioteca-central-assets-overlay-profiles.md)
 - [Plano 026 · História Estruturada no `m8-voicebox` (`0.3.0`), Auto-Ripple e `m8_voice_scripts` (`1.13.0`)](plano-026-m8-voicebox-historia-estruturada.md)
+- [Plano 027 · Playback em `/scripts`, Timeline Ultraleve (`peaks` + Canvas + Virtualização) e Fila Fidedigna (`m8-voicebox 0.3.1`)](plano-027-m8-voicebox-escalabilidade-timeline.md)

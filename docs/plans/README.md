@@ -22,3 +22,4 @@
   - [Fase 2 (`025.B`) — Overlay Profiles Combináveis, Precedência e Descoberta por Aliases](025.B-overlay-profiles-combinaveis-e-aliases.md)
   - [Fase 3 (`025.C`) — Voice Envelope, Skill `character-presenter-25d@1.0.0` e Piloto `popcine-ciclope`](025.C-voice-envelope-e-character-presenter-25d.md)
 - [Plano 026 — História Estruturada no `m8-voicebox` (Chunking PT-BR de Roteiros Longos, Seleção de Vozes, Auto-Ripple e API/MCP)](026-m8-voicebox-historia-estruturada-e-chunking-roteiro.md)
+- [Plano 027 — Playback em `/scripts`, Timeline Ultraleve (Peaks + Canvas + Virtualização) e Fila Fidedigna (`m8-voicebox 0.3.1`)](027-m8-voicebox-escalabilidade-timeline-e-fila-roteiros-longos.md)
