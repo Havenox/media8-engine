@@ -5,7 +5,7 @@ O Media8 Engine coordena edição de vídeo, análise de referências, compilaç
 | Onde começar | Conteúdo |
 | --- | --- |
 | [Documentação](docs/README.md) | Planos, implantações e relatórios de benchmark |
-| [Backlog](docs/backlog.md) | Iniciativas planejadas (`Plano 025` Asset Library/Overlays, `Plano 024` 3D) e pendências técnicas |
+| [Backlog](docs/backlog.md) | Iniciativas planejadas (`Plano 025` Asset Library/Overlays, `Plano 024` 3D), otimizações (Onda 1 concluída no `Plano 030` / `1.14.0` + Ondas 2–4, `OPT-07`–`OPT-17`) e pendências técnicas |
 | [Arquitetura](docs/architecture.md) | Resolução editorial, composição, GPU e armazenamento |
 | [REST e MCP](docs/api-and-mcp.md) | Rotas, autenticação e catálogo de tools |
 | [Desenvolvimento e deploy](AGENTS.md) | Contratos operacionais e regras de atualização |

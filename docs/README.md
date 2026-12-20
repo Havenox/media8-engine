@@ -4,8 +4,8 @@
 | --- | --- |
 | [Arquitetura](architecture.md) | Perfis, resolução da receita, execução e armazenamento |
 | [API e MCP](api-and-mcp.md) | Catálogo REST, autenticação e tools MCP |
-| [Backlog](backlog.md) | Iniciativas planejadas (Onda 1 `Plano 025` Asset Library/Overlay Profiles, Onda 2 `Plano 024` 3D, `m8-stems` e pendências) |
-| [Planos](plans/README.md) | Evolução técnica da engine (Planos 004 a 025, incluindo `render_hf`, NVENC, Asset Library/Overlays e pipeline 3D em backlog) |
+| [Backlog](backlog.md) | Iniciativas planejadas (Onda 1 `Plano 025` Asset Library/Overlay Profiles, Onda 2 `Plano 024` 3D, `m8-stems`, otimizações de memória/GPU/polling com Onda 1 concluída no `Plano 030` `1.14.0` + Ondas 2–4 `OPT-07`–`OPT-17`) e pendências |
+| [Planos](plans/README.md) | Evolução técnica da engine (Planos 004 a 030, incluindo `render_hf`, NVENC, Asset Library/Overlays, pipeline 3D e Onda 1 `Plano 030`) |
 | [Implantações](implementations/README.md) | Estudos de caso 007, 009, 010 e 013 e comutação do Plano 008 |
 | [Benchmarks do Plano 008](benchmarks/plano-008/README.md) | Validação Blue/Green, RustFS, WebGL e NVENC |
 | [Regras de desenvolvimento e deploy](../AGENTS.md) | Fluxo de contribuição e contratos operacionais |
@@ -28,3 +28,4 @@
 | [Plano 027](implementations/plano-027-m8-voicebox-escalabilidade-timeline.md) | Playback em `/scripts`, `GET /stories/{id}/peaks` (`47,2 KB` / 80 clipes), `CanvasClipWaveform`, virtualização horizontal, `storyAudioCache` LRU e status de fila fidedigno (`m8-voicebox 0.3.1`) |
 | [Plano 028](implementations/plano-028-m8-voicebox-flac-prioridade-purga-e-fonetica.md) | Armazenamento `FLAC` lossless (`-43,2%` medido, WAV transparente via API), fila de prioridade (`PriorityQueue`), auto-purga imediata, fonética pré-TTS (`phonetics.py`) e defaults `100/2/150/250` (`m8-voicebox 0.3.2`) |
 | [Plano 029](implementations/plano-029-m8-voicebox-playback-pitch-sync-zoom-e-export-flac-opus.md) | Velocidade sem alterar pitch (`HTMLAudioElement` `preservesPitch`), sincronismo bidirecional Timeline ↔ Roteiro + botão `Seguir`, zoom encaixar na tela e exportação `MP3 > FLAC > Opus > M4B > WAV` (`m8-voicebox 0.3.3` + `media8-engine 1.13.1`) |
+| [Plano 030](implementations/plano-030-onda1-observador-gpu-global-e-higiene-conexoes.md) | Onda 1 concluída (`media8-engine 1.14.0` + `media8-dashboard 1.1.0` + 4 satélites GPU): observador global de GPU em `media8-observer:8791` (zero `nvidia-smi`), ticks `100ms`–`1min`, 3 camadas NVML, `SatelliteProber` cacheado, fechamento imediato SQLite (`delta_fd=0`, `+0,02 MB`) e `GET /v1/projects` default `tier="hot"` com clientes S3 fechados |

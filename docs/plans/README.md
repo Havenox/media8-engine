@@ -25,3 +25,4 @@
 - [Plano 027 — Playback em `/scripts`, Timeline Ultraleve (Peaks + Canvas + Virtualização) e Fila Fidedigna (`m8-voicebox 0.3.1`)](027-m8-voicebox-escalabilidade-timeline-e-fila-roteiros-longos.md)
 - [Plano 028 — FLAC Lossless, Fila de Prioridade, Auto-Purga, Fonética Pré-TTS e Padrões `100/2/150/250` (`m8-voicebox 0.3.2`)](028-m8-voicebox-flac-prioridade-purga-e-fonetica.md)
 - [Plano 029 — Pitch Preservado, Sincronismo Bidirecional, Zoom Fit e Exportação `MP3 > FLAC > Opus > M4B > WAV` (`m8-voicebox 0.3.3` + `media8-engine 1.13.1`)](029-m8-voicebox-playback-pitch-sync-zoom-e-export-flac-opus.md)
+- [Plano 030 — Onda 1: Observador Global de GPU (Zero `nvidia-smi`) e Higiene de Conexões HTTP/SQLite/S3 (Concluído · `1.14.0`)](030-onda1-observador-gpu-global-e-higiene-conexoes.md)
