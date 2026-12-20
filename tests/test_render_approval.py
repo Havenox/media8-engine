@@ -18,7 +18,8 @@ RENDER = BASE + "/render"
 @pytest.fixture
 def instance(tmp_path, monkeypatch):
     cfg = Settings(state_dir=tmp_path / "state", m8_studio_data=tmp_path / "studio",
-                   jobs_dir=tmp_path / "jobs", scheduler_max_render_hf=1, visual_qa_hook_url="", api_key="")
+                   jobs_dir=tmp_path / "jobs", scheduler_max_render_hf=1, visual_qa_hook_url="",
+                   observer_gpu_url="", api_key="")
     root = cfg.projects_dir / "demo"
     (root / "hf").mkdir(parents=True)
     (root / "hf/index.html").write_text("<p>Original</p>", encoding="utf-8")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import subprocess
 import time
 import uuid
@@ -12,6 +13,93 @@ from dataclasses import asdict, dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, AsyncIterator
+
+import httpx
+
+logger = logging.getLogger(__name__)
+
+
+def _unavailable_gpu_payload() -> dict[str, Any]:
+    return {
+        "gpu_available": False,
+        "gpu_name": None,
+        "vram_total_mb": None,
+        "vram_free_mb": None,
+        "vram_used_mb": None,
+        "gpu_util_pct": None,
+    }
+
+
+def _opt_int(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(round(float(value)))
+    except (TypeError, ValueError):
+        return None
+
+
+def _normalize_observer_gpu(data: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(data, dict) or not data.get("available"):
+        return _unavailable_gpu_payload()
+    return {
+        "gpu_available": True,
+        "gpu_name": data.get("name"),
+        "vram_total_mb": _opt_int(data.get("vram_total_mb")),
+        "vram_free_mb": _opt_int(data.get("vram_free_mb")),
+        "vram_used_mb": _opt_int(data.get("vram_used_mb")),
+        "gpu_util_pct": _opt_int(data.get("gpu_util_pct")),
+    }
+
+
+class GpuObserverClient:
+    """Lê telemetria da GPU via snapshot em memória do media8-observer (zero nvidia-smi)."""
+
+    def __init__(self, settings: Any, *, client: httpx.AsyncClient | None = None) -> None:
+        self._url = str(getattr(settings, "observer_gpu_url", "") or "").strip()
+        self._timeout = float(getattr(settings, "observer_gpu_timeout_sec", 0.3))
+        self._ttl = float(getattr(settings, "observer_gpu_cache_ttl_sec", 1.5))
+        self._client = client
+        self._lock = asyncio.Lock()
+        self._cached: dict[str, Any] | None = None
+        self._cached_at: float = 0.0
+
+    async def inspect(self, *, force_refresh: bool = False) -> dict[str, Any]:
+        if not self._url:
+            return _unavailable_gpu_payload()
+        now = time.monotonic()
+        if not force_refresh and self._cached is not None and (now - self._cached_at) < self._ttl:
+            return dict(self._cached)
+        async with self._lock:
+            now = time.monotonic()
+            if not force_refresh and self._cached is not None and (now - self._cached_at) < self._ttl:
+                return dict(self._cached)
+            try:
+                if self._client is not None:
+                    resp = await self._client.get(self._url, timeout=self._timeout)
+                else:
+                    async with httpx.AsyncClient(timeout=self._timeout) as tmp:
+                        resp = await tmp.get(self._url)
+                resp.raise_for_status()
+                payload = _normalize_observer_gpu(resp.json())
+            except Exception as exc:
+                logger.debug("Observer GPU indisponível (%s): %s", self._url, exc)
+                payload = _unavailable_gpu_payload()
+            self._cached = payload
+            self._cached_at = time.monotonic()
+            return dict(payload)
+
+
+async def inspect_gpu_async(
+    settings: Any,
+    *,
+    client: httpx.AsyncClient | None = None,
+    observer: GpuObserverClient | None = None,
+    force_refresh: bool = False,
+) -> dict[str, Any]:
+    if observer is not None:
+        return await observer.inspect(force_refresh=force_refresh)
+    return await GpuObserverClient(settings, client=client).inspect(force_refresh=force_refresh)
 
 
 def inspect_gpu() -> dict[str, Any]:

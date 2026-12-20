@@ -14,6 +14,7 @@ import shutil
 import stat
 import time
 import uuid
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
@@ -81,7 +82,7 @@ def _create_s3_client(settings: Settings, *, catalog_only: bool = False) -> Any:
         s3={"addressing_style": "path" if settings.s3_force_path_style else "virtual"},
         retries={"max_attempts": 1 if catalog_only else 3, "mode": "standard"},
     )
-    return boto3.client(
+    return boto3.session.Session().client(
         "s3",
         endpoint_url=endpoint,
         region_name=(settings.s3_region.strip() or "us-east-1"),
@@ -89,6 +90,40 @@ def _create_s3_client(settings: Settings, *, catalog_only: bool = False) -> Any:
         aws_secret_access_key=secret_key,
         config=cfg,
     )
+
+
+def _close_s3_client(client: Any | None) -> None:
+    if client is None:
+        return
+    closer = getattr(client, "close", None)
+    if callable(closer):
+        try:
+            closer()
+        except Exception:
+            pass
+
+
+@contextmanager
+def _managed_s3_client(
+    settings: Settings,
+    s3_client: Any | None = None,
+    *,
+    catalog_only: bool = False,
+):
+    if s3_client is not None:
+        yield s3_client
+        return
+    if catalog_only:
+        try:
+            client = _create_s3_client(settings, catalog_only=True)
+        except TypeError:
+            client = _create_s3_client(settings)
+    else:
+        client = _create_s3_client(settings)
+    try:
+        yield client
+    finally:
+        _close_s3_client(client)
 
 
 def _s3_probe_client(settings: Settings, s3_client: Any | None) -> Any:
@@ -184,11 +219,11 @@ def _locate_project(
         return "HOT", paths["hot"], "local"
 
     if _is_s3_backend(settings):
-        client = s3_client or _create_s3_client(settings)
-        if _s3_prefix_exists(client, settings.s3_bucket_warm.strip(), project_id):
-            return "WARM", None, "s3"
-        if _s3_prefix_exists(client, settings.s3_bucket_cold.strip(), project_id):
-            return "COLD", None, "s3"
+        with _managed_s3_client(settings, s3_client) as client:
+            if _s3_prefix_exists(client, settings.s3_bucket_warm.strip(), project_id):
+                return "WARM", None, "s3"
+            if _s3_prefix_exists(client, settings.s3_bucket_cold.strip(), project_id):
+                return "COLD", None, "s3"
 
     for tier, p in (("WARM", paths["warm"]), ("COLD", paths["cold"])):
         if p.exists():
@@ -380,7 +415,7 @@ def _remote_projects(settings, client, seen, tier, include_sizes):
     return output
 
 
-def project_catalog(settings: Settings, *, tier: Literal["all", "hot", "warm", "cold"] = "all",
+def project_catalog(settings: Settings, *, tier: Literal["all", "hot", "warm", "cold"] = "hot",
                     include_sizes: bool = True, s3_client: Any | None = None,
                     allow_degraded: bool = True) -> dict[str, Any]:
     from botocore.exceptions import BotoCoreError, ClientError
@@ -397,8 +432,8 @@ def project_catalog(settings: Settings, *, tier: Literal["all", "hot", "warm", "
     if _is_s3_backend(settings):
         remote_seen = seen.copy()
         try:
-            client = s3_client or _create_s3_client(settings, catalog_only=True)
-            remote = _remote_projects(settings, client, remote_seen, tier, include_sizes)
+            with _managed_s3_client(settings, s3_client, catalog_only=True) as client:
+                remote = _remote_projects(settings, client, remote_seen, tier, include_sizes)
         except (BotoCoreError, ClientError, OSError, RuntimeError):
             if not allow_degraded:
                 raise
@@ -417,7 +452,7 @@ def project_catalog(settings: Settings, *, tier: Literal["all", "hot", "warm", "
 
 
 def list_all_projects(settings: Settings, *, s3_client: Any | None = None) -> list[dict[str, Any]]:
-    return project_catalog(settings, s3_client=s3_client, allow_degraded=False)["projects"]
+    return project_catalog(settings, tier="all", s3_client=s3_client, allow_degraded=False)["projects"]
 
 
 def project_storage_status(
@@ -427,22 +462,38 @@ def project_storage_status(
     located: tuple[TierState, Path | None, Literal["local", "s3"]] | None = None,
     s3_client: Any | None = None,
 ) -> dict[str, Any]:
-    if located is None and _is_s3_backend(settings) and not _project_paths(settings, project_id)["hot"].exists():
-        service = StorageV2(settings, s3_client or _create_s3_client(settings))
-        if records := service.catalog.active(project_id):
-            return _v2_status(service, records[0])
-    loc = located or _locate_project(settings, project_id, s3_client=s3_client)
+    hot_path = _project_paths(settings, project_id)["hot"]
+    if located is None and hot_path.exists():
+        return _local_project_status(settings, project_id, "HOT", hot_path, include_sizes=True)
+    if located is not None and located[2] == "local":
+        assert located[1] is not None
+        return _local_project_status(settings, project_id, located[0], located[1], include_sizes=True)
+
+    if _is_s3_backend(settings):
+        from .storage_catalog import Catalog
+
+        with _managed_s3_client(settings, s3_client) as client:
+            if located is None:
+                if records := Catalog(settings.state_dir).active(project_id):
+                    service = StorageV2(settings, client)
+                    return _v2_status(service, records[0])
+            loc = located or _locate_project(settings, project_id, s3_client=client)
+            if loc is None:
+                raise FileNotFoundError(f"Projeto não encontrado em HOT/WARM/COLD: {project_id}")
+            tier, root, kind = loc
+            if kind == "s3":
+                bucket = _s3_bucket_for_tier(settings, tier)
+                objects = _s3_list_objects(client, bucket, f"{project_id}/")
+                if not objects:
+                    raise FileNotFoundError(f"Projeto sem objetos em s3://{bucket}/{project_id}")
+                return _s3_status_from_objects(settings, project_id, tier, bucket, objects)
+            assert root is not None
+            return _local_project_status(settings, project_id, tier, root, include_sizes=True)
+
+    loc = located or _locate_project(settings, project_id)
     if loc is None:
         raise FileNotFoundError(f"Projeto não encontrado em HOT/WARM/COLD: {project_id}")
     tier, root, kind = loc
-    if kind == "s3":
-        client = s3_client or _create_s3_client(settings)
-        bucket = _s3_bucket_for_tier(settings, tier)
-        objects = _s3_list_objects(client, bucket, f"{project_id}/")
-        if not objects:
-            raise FileNotFoundError(f"Projeto sem objetos em s3://{bucket}/{project_id}")
-        return _s3_status_from_objects(settings, project_id, tier, bucket, objects)
-
     assert root is not None
     return _local_project_status(settings, project_id, tier, root, include_sizes=True)
 
@@ -634,7 +685,27 @@ def _transition_legacy(
     use_s3 = _is_s3_backend(settings)
     if use_s3 and target_tier != "HOT":
         raise ValueError("Em S3, o caminho legado só restaura para HOT")
-    client = (s3_client or _create_s3_client(settings)) if use_s3 else None
+    with ExitStack() as stack:
+        client = stack.enter_context(_managed_s3_client(settings, s3_client)) if use_s3 else None
+        return _transition_legacy_impl(
+            settings,
+            project_id,
+            target_tier,
+            keep_renders_in_cold=keep_renders_in_cold,
+            use_s3=use_s3,
+            client=client,
+        )
+
+
+def _transition_legacy_impl(
+    settings: Settings,
+    project_id: str,
+    target_tier: TierState,
+    *,
+    keep_renders_in_cold: bool,
+    use_s3: bool,
+    client: Any | None,
+) -> dict[str, Any]:
 
     loc = _locate_project(settings, project_id, s3_client=client)
     if loc is None:
@@ -745,10 +816,16 @@ def transition_tier(
         with fence(settings.state_dir, "project:" + project_id.casefold()):
             recover_for_transition(settings, project_id)
             return _transition_legacy(settings, project_id, target_tier, keep_renders_in_cold=keep_renders_in_cold)
-    paths = _project_paths(settings, project_id)
     if project_id.casefold() == "v2":
         raise ValueError("Slug reservado para o namespace de storage v2")
-    client = s3_client or _create_s3_client(settings)
+    with _managed_s3_client(settings, s3_client) as client:
+        return _transition_tier_s3(settings, project_id, target_tier, keep_renders_in_cold=keep_renders_in_cold, client=client)
+
+
+def _transition_tier_s3(settings: Settings, project_id: str, target_tier: TierState, *, keep_renders_in_cold: bool, client: Any) -> dict[str, Any]:
+    from .drive_catalog import recover_for_transition
+
+    paths = _project_paths(settings, project_id)
     storage = StorageV2(settings, client)
     with fence(settings.state_dir, "project:" + project_id.casefold()), fence(settings.state_dir, "cas"):
         recover_for_transition(settings, project_id)
@@ -790,7 +867,12 @@ def verify_hydrate_inputs(
     s3_client: Any | None = None,
 ) -> dict[str, Any]:
     use_s3 = _is_s3_backend(settings)
-    client = (s3_client or _create_s3_client(settings)) if use_s3 else None
+    with ExitStack() as stack:
+        client = stack.enter_context(_managed_s3_client(settings, s3_client)) if use_s3 else None
+        return _verify_hydrate_inputs_impl(settings, project_id, use_s3=use_s3, client=client)
+
+
+def _verify_hydrate_inputs_impl(settings: Settings, project_id: str, *, use_s3: bool, client: Any | None) -> dict[str, Any]:
     if use_s3 and not _project_paths(settings, project_id)["hot"].exists():
         storage = StorageV2(settings, client)
         if records := storage.catalog.active(project_id):
@@ -872,7 +954,20 @@ def _purge_legacy(
         raise PermissionError("PURGE_TOTAL exige confirm=True e confirm_slug exatamente igual ao project_id")
 
     use_s3 = _is_s3_backend(settings)
-    client = (s3_client or _create_s3_client(settings)) if use_s3 else None
+    with ExitStack() as stack:
+        client = stack.enter_context(_managed_s3_client(settings, s3_client)) if use_s3 else None
+        return _purge_legacy_impl(settings, project_id, confirm=confirm, confirm_slug=confirm_slug, use_s3=use_s3, client=client)
+
+
+def _purge_legacy_impl(
+    settings: Settings,
+    project_id: str,
+    *,
+    confirm: bool,
+    confirm_slug: str,
+    use_s3: bool,
+    client: Any | None,
+) -> dict[str, Any]:
     loc = _locate_project(settings, project_id, s3_client=client)
     if loc is None:
         raise FileNotFoundError(f"Projeto não encontrado: {project_id}")
@@ -926,7 +1021,15 @@ def purge_total(settings: Settings, project_id: str, *, confirm: bool, confirm_s
             return result
     if project_id.casefold() == "v2":
         raise ValueError("Slug reservado para o namespace de storage v2")
-    client = _s3_probe_client(settings, s3_client)
+    with _managed_s3_client(settings, s3_client, catalog_only=True) as client:
+        return _purge_total_s3(settings, project_id, confirm=confirm, confirm_slug=confirm_slug, client=client)
+
+
+def _purge_total_s3(settings: Settings, project_id: str, *, confirm: bool, confirm_slug: str, client: Any) -> dict[str, Any]:
+    from botocore.exceptions import BotoCoreError, ClientError
+    from .drive_catalog import forget_project
+
+    paths = _project_paths(settings, project_id)
     storage = StorageV2(settings, client)
     with fence(settings.state_dir, "project:" + project_id.casefold()), fence(settings.state_dir, "cas"):
         storage.recover_workspaces()

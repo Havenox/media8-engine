@@ -95,10 +95,13 @@ def test_light_hot_bypasses_scans_and_s3_and_catalog_falls_back(tmp_path, monkey
     monkeypatch.setattr(os, "scandir", only_roots)
     hot = client.get("/v1/projects?tier=hot&include_sizes=false")
     assert hot.status_code == 200 and s3_calls == []
+    default_hot = client.get("/v1/projects?include_sizes=false")
+    assert default_hot.status_code == 200 and s3_calls == []
     item = hot.json()["projects"][0]
     assert item["has_hf_index"] and item["studio_url"].endswith("/#project/demo")
     assert item["sizes_included"] is False and item["total_mb"] is None and item["breakdown_mb"] is None
-    response = client.get("/v1/projects?include_sizes=false")
+    assert default_hot.json()["projects"] == [item]
+    response = client.get("/v1/projects?tier=all&include_sizes=false")
     assert response.status_code == 200 and s3_calls == [True]
     assert response.json()["degraded"] is True
     assert response.json()["unavailable_tiers"] == ["WARM", "COLD"]

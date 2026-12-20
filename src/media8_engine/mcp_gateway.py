@@ -16,7 +16,7 @@ from mcp.server.mcpserver import MCPServer
 from media8_engine import asset_curator, asset_library, brand_kits, camera_captions, clients, overlay_profiles, qa_gate, scene_builder, storage_manager, transfer, url_ingest, wave_cutter
 from media8_engine.config import Settings
 from . import edit_presets, rea_series, render_approval
-from media8_engine.gpu_lock import GpuLockManager, inspect_gpu, inspect_runtime_caps
+from media8_engine.gpu_lock import GpuLockManager, inspect_gpu_async, inspect_runtime_caps
 from media8_engine.job_queue import EngineJobQueue, JobRequest
 from media8_engine.schemas import IngestUrlRequest
 from media8_engine.storage_guard import guarded_work, mutation
@@ -27,7 +27,7 @@ from media8_engine import voicebox_mcp
 
 def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: EngineJobQueue | None = None,
                       *, run_qa=None, run_transcription=None, portaria_cpu=None, drive=None,
-                      voicebox_service=None) -> MCPServer:
+                      voicebox_service=None, gpu_observer=None, satellite_prober=None) -> MCPServer:
     qa_runner = run_qa
     mcp = MCPServer("media8-engine")
     drive = drive or DriveIngestion(settings, job_queue, gpu_lock, portaria_cpu)
@@ -171,10 +171,10 @@ def create_mcp_server(settings: Settings, gpu_lock: GpuLockManager, job_queue: E
     @mcp.tool()
     async def m8_health_and_gpu_status() -> str:
         """Retorna saúde da RTX 5070, GPU Lock atual e status dos 7 serviços satélites (:8765, :8770, :8785, :3010, :9847, :8790, :8795)."""
-        gpu = inspect_gpu()
+        gpu = await inspect_gpu_async(settings, observer=gpu_observer)
         caps = inspect_runtime_caps()
         lock_state = await gpu_lock.status()
-        sats = await clients.probe_satellites(settings)
+        sats = await (satellite_prober.probe() if satellite_prober is not None else clients.probe_satellites(settings))
         return json.dumps({"gpu": gpu, "capabilities": caps, "gpu_lock": lock_state, "satellites": sats}, ensure_ascii=False, indent=2)
 
     @mcp.tool()

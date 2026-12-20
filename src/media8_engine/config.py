@@ -76,6 +76,12 @@ class Settings(BaseSettings):
     scheduler_voicebox_vram_mb: int = Field(default=5500, gt=0)
     scheduler_voicebox_ram_mb: int = Field(default=6000, gt=0)
 
+    # Observador global de GPU e cache de satélites (Plano 030 / Onda 1)
+    observer_gpu_url: str = "http://media8-observer:8791/internal/gpu"
+    observer_gpu_timeout_sec: float = Field(default=0.3, gt=0)
+    observer_gpu_cache_ttl_sec: float = Field(default=1.5, ge=0)
+    satellites_cache_ttl_sec: float = Field(default=12.0, ge=0)
+
     # Biblioteca Central, Overlay Profiles & Voice Envelope (Plano 025)
     library_assets_enabled: bool = True
     library_asset_max_upload_mb: int = Field(default=128, ge=1, le=512)

@@ -12,7 +12,8 @@ import sqlite3
 import threading
 import time
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -139,10 +140,15 @@ class EngineJobQueue:
         self._executions: dict[str, JobExecution] = {}
         self._init_db()
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
-        return conn
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     def _init_db(self) -> None:
         with self._lock, self._connect() as conn:
@@ -496,9 +502,15 @@ class EngineJobQueue:
             row = conn.execute("SELECT * FROM engine_jobs WHERE job_id = ?", (job_id,)).fetchone()
             return self._row_to_dict(row) if row else None
 
-    def list_jobs(
-        self, *, batch_id: str | None = None, project_id: str | None = None,
-        status: str | None = None, limit: int = 50, include_result: bool = True,
+    def _list_jobs_with_conn(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        batch_id: str | None = None,
+        project_id: str | None = None,
+        status: str | None = None,
+        limit: int = 50,
+        include_result: bool = True,
     ) -> list[dict[str, Any]]:
         filters = {"batch_id": batch_id, "project_id": project_id, "status": status}
         clauses = [f"{key} = ?" for key, value in filters.items() if value]
@@ -514,12 +526,25 @@ class EngineJobQueue:
                 "wait_elapsed, run_elapsed, phase_at, progress_json"
             )
         )
+        rows = conn.execute(
+            f"SELECT {columns} FROM engine_jobs {where} ORDER BY created_at DESC LIMIT ?",
+            (*params, max(1, min(500, int(limit)))),
+        )
+        return [self._row_to_dict(row) for row in rows]
+
+    def list_jobs(
+        self, *, batch_id: str | None = None, project_id: str | None = None,
+        status: str | None = None, limit: int = 50, include_result: bool = True,
+    ) -> list[dict[str, Any]]:
         with self._lock, self._connect() as conn:
-            rows = conn.execute(
-                f"SELECT {columns} FROM engine_jobs {where} ORDER BY created_at DESC LIMIT ?",
-                (*params, max(1, min(500, int(limit)))),
+            return self._list_jobs_with_conn(
+                conn,
+                batch_id=batch_id,
+                project_id=project_id,
+                status=status,
+                limit=limit,
+                include_result=include_result,
             )
-            return [self._row_to_dict(row) for row in rows]
 
     def get_batch_summary(self, batch_id: str) -> dict[str, Any]:
         with self._lock, self._connect() as conn:
@@ -534,7 +559,7 @@ class EngineJobQueue:
                 raise FileNotFoundError(f"Lote não encontrado: {batch_id}")
             counts = dict.fromkeys((*ACTIVE_STATES, *TERMINAL_STATES), 0)
             counts.update({row["status"]: row["total"] for row in grouped})
-            items = self.list_jobs(batch_id=batch_id, limit=500)
+            items = self._list_jobs_with_conn(conn, batch_id=batch_id, limit=500)
             window_metrics = [item["result"]["performance"]["resource_window"] for item in items
                               if item["operation"] == "transcribe" and item["result"]
                               and "resource_window" in item["result"].get("performance", {})]

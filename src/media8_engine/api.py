@@ -11,6 +11,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Awaitable, Callable, Literal
 
+import httpx
+
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
@@ -44,7 +46,7 @@ from media8_engine import (
     wave_cutter,
 )
 from media8_engine.config import Settings, get_settings
-from media8_engine.gpu_lock import inspect_gpu, inspect_runtime_caps
+from media8_engine.gpu_lock import GpuObserverClient, inspect_gpu_async, inspect_runtime_caps
 from media8_engine.job_queue import EngineJobQueue, JobRequest
 from media8_engine.mcp_gateway import create_mcp_server
 from media8_engine.drive_api import guide_legacy
@@ -171,6 +173,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                options.get("diarize", False), options.get("align", True))
         return await whisper_lane.submit(lambda: whisperx.transcribe(**options), batch=batch_id, cache_key=key)
 
+    shared_http = httpx.AsyncClient(timeout=3.0)
+    gpu_observer = GpuObserverClient(cfg, client=shared_http)
+    satellites_prober = clients.SatelliteProber(cfg, client=shared_http)
     portaria_cpu = asyncio.Semaphore(cfg.media_portaria_cpu_slots)
     drive = DriveIngestion(cfg, job_queue, gpu_lock, portaria_cpu)
     voicebox_service = VoiceboxService(
@@ -183,7 +188,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     mcp_srv = create_mcp_server(cfg, gpu_lock, job_queue=job_queue, portaria_cpu=portaria_cpu,
                                run_qa=run_qa, run_transcription=run_transcription, drive=drive,
-                               voicebox_service=voicebox_service)
+                               voicebox_service=voicebox_service,
+                               gpu_observer=gpu_observer, satellite_prober=satellites_prober)
     mcp_app = mcp_srv.streamable_http_app(
         streamable_http_path="/",
         json_response=True,
@@ -206,6 +212,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             await job_queue.shutdown()
             await asyncio.gather(qa_lane.close(), whisper_lane.close(), voicebox_lane.close())
+            await shared_http.aclose()
 
     app = FastAPI(
         title="Media8 Engine — Orchestrator, Scene Builder, QA OCR GPU & MCP Gateway",
@@ -336,7 +343,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "google_drive": {"configured": drive.configured()},
             "media_portaria": {"mode": portaria_mode, "audio_policy": audio_policy,
                                "audio_opus_enabled": audio_policy in {"opus_all", "role_based"}},
-            "gpu": inspect_gpu(),
+            "gpu": await inspect_gpu_async(cfg, observer=gpu_observer),
             "capabilities": inspect_runtime_caps(),
             "gpu_lock": await gpu_lock.status(),
             "storage_backend": cfg.storage_backend,
@@ -347,7 +354,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/v1/satellites", dependencies=[Depends(require_api_key)])
     async def satellites_health():
-        return await clients.probe_satellites(cfg)
+        return await satellites_prober.probe()
 
     # ---------------- GPU Lock / Scheduler & Async Job Queue ----------------
 
@@ -515,7 +522,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/v1/projects", dependencies=[Depends(require_api_key)])
     def list_projects(
-        tier: Literal["all", "hot", "warm", "cold"] = "all",
+        tier: Literal["all", "hot", "warm", "cold"] = "hot",
         include_sizes: bool = True,
     ):
         return storage_manager.project_catalog(cfg, tier=tier, include_sizes=include_sizes)
@@ -549,7 +556,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def storage_gc(dry_run: bool = Query(default=True)):
         if cfg.storage_backend.strip().lower() != "s3":
             raise HTTPException(409, "GC de blobs só está disponível para storage S3")
-        return StorageV2(cfg, storage_manager._create_s3_client(cfg)).gc(dry_run=dry_run)
+        with storage_manager._managed_s3_client(cfg) as s3_client:
+            return StorageV2(cfg, s3_client).gc(dry_run=dry_run)
 
     @app.get("/v1/projects/{project_id}/storage/hydrate-check", dependencies=[Depends(require_api_key)])
     def storage_hydrate_check(project_id: str):

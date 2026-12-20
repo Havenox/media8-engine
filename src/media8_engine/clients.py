@@ -137,7 +137,11 @@ def _headers(api_key: str = "", bearer: str = "") -> dict[str, str]:
     return h
 
 
-async def probe_satellites(settings: Settings) -> dict[str, Any]:
+async def probe_satellites(
+    settings: Settings,
+    *,
+    client: httpx.AsyncClient | None = None,
+) -> dict[str, Any]:
     targets = {
         "bgremover": (settings.bgr_url, {}),
         "whisperx": (settings.whisperx_url, {}),
@@ -147,12 +151,13 @@ async def probe_satellites(settings: Settings) -> dict[str, Any]:
         "downloader": (settings.downloader_url, _headers(api_key=settings.downloader_api_key)),
         "voicebox": (settings.voicebox_url, _headers(api_key=settings.voicebox_api_key)),
     }
-    out: dict[str, Any] = {}
-    async with httpx.AsyncClient(timeout=3.0) as client:
+
+    async def _run(http: httpx.AsyncClient) -> dict[str, Any]:
+        out: dict[str, Any] = {}
         for name, (base, hdr) in targets.items():
             url = f"{base.rstrip('/')}/health"
             try:
-                r = await client.get(url, headers=hdr)
+                r = await http.get(url, headers=hdr, timeout=3.0)
                 data = r.json() if "application/json" in r.headers.get("content-type", "") else {}
                 out[name] = {
                     "reachable": r.is_success,
@@ -164,7 +169,37 @@ async def probe_satellites(settings: Settings) -> dict[str, Any]:
                 }
             except Exception as exc:
                 out[name] = {"reachable": False, "url": base, "error": str(exc)[:140]}
-    return out
+        return out
+
+    if client is not None:
+        return await _run(client)
+    async with httpx.AsyncClient(timeout=3.0) as tmp:
+        return await _run(tmp)
+
+
+class SatelliteProber:
+    """Reutiliza um único httpx.AsyncClient com cache TTL anti-stampede (Plano 030 / OPT-03)."""
+
+    def __init__(self, settings: Settings, *, client: httpx.AsyncClient | None = None) -> None:
+        self._settings = settings
+        self._client = client
+        self._ttl = float(getattr(settings, "satellites_cache_ttl_sec", 12.0))
+        self._lock = asyncio.Lock()
+        self._cached: dict[str, Any] | None = None
+        self._cached_at: float = 0.0
+
+    async def probe(self, *, force_refresh: bool = False) -> dict[str, Any]:
+        now = time.monotonic()
+        if not force_refresh and self._cached is not None and (now - self._cached_at) < self._ttl:
+            return {k: dict(v) for k, v in self._cached.items()}
+        async with self._lock:
+            now = time.monotonic()
+            if not force_refresh and self._cached is not None and (now - self._cached_at) < self._ttl:
+                return {k: dict(v) for k, v in self._cached.items()}
+            fresh = await probe_satellites(self._settings, client=self._client)
+            self._cached = fresh
+            self._cached_at = time.monotonic()
+            return {k: dict(v) for k, v in fresh.items()}
 
 
 async def transcribe_via_whisperx(

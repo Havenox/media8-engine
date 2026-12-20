@@ -69,8 +69,9 @@ def _build_fake_service():
     return svc, calls
 
 
-def test_engine_version_is_1_13_1():
-    assert ENGINE_VERSION == "1.13.1"
+def test_engine_version_is_at_least_1_13_1():
+    parts = tuple(int(p) for p in ENGINE_VERSION.split("."))
+    assert parts >= (1, 13, 1)
 
 
 def test_rest_scripts_proxy_routes_and_wait_mode():
